@@ -8,17 +8,26 @@ interface SessionRecord {
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
-function getStorageKey(tenantId: string, agentId: string): string {
-  return `schedulux_sess_${tenantId}_${agentId}`;
+export type WidgetChatMode = 'live' | 'sandbox';
+
+function getStorageKey(tenantId: string, agentId: string, mode: WidgetChatMode = 'live'): string {
+  return `schedulux_sess_${mode}_${tenantId}_${agentId}`;
 }
 
-export function loadStoredSession(tenantId: string, agentId: string): SessionRecord | null {
+export function loadStoredSession(
+  tenantId: string,
+  agentId: string,
+  mode: WidgetChatMode = 'live',
+): SessionRecord | null {
   try {
-    const raw = localStorage.getItem(getStorageKey(tenantId, agentId));
+    const raw = localStorage.getItem(getStorageKey(tenantId, agentId, mode));
     if (!raw) return null;
     const session = JSON.parse(raw) as SessionRecord;
-    if (session.timestamp && Date.now() - session.timestamp > SEVEN_DAYS_MS) {
-      clearStoredSession(tenantId, agentId);
+    if (
+      (session.timestamp && Date.now() - session.timestamp > SEVEN_DAYS_MS) ||
+      (mode === 'live' && session.sessionId?.startsWith('sandbox_'))
+    ) {
+      clearStoredSession(tenantId, agentId, mode);
       return null;
     }
     return session;
@@ -27,19 +36,28 @@ export function loadStoredSession(tenantId: string, agentId: string): SessionRec
   }
 }
 
-export function saveStoredSession(tenantId: string, agentId: string, session: SessionRecord): void {
+export function saveStoredSession(
+  tenantId: string,
+  agentId: string,
+  session: SessionRecord,
+  mode: WidgetChatMode = 'live',
+): void {
   try {
     const record: SessionRecord = {
       ...session,
       timestamp: session.timestamp || Date.now(),
     };
-    localStorage.setItem(getStorageKey(tenantId, agentId), JSON.stringify(record));
+    localStorage.setItem(getStorageKey(tenantId, agentId, mode), JSON.stringify(record));
   } catch {}
 }
 
-export function clearStoredSession(tenantId: string, agentId: string): void {
+export function clearStoredSession(
+  tenantId: string,
+  agentId: string,
+  mode: WidgetChatMode = 'live',
+): void {
   try {
-    localStorage.removeItem(getStorageKey(tenantId, agentId));
+    localStorage.removeItem(getStorageKey(tenantId, agentId, mode));
   } catch {}
 }
 
@@ -47,37 +65,47 @@ export async function fetchInitChat(
   apiBase: string,
   tenantId: string,
   agentId: string,
-  mode: 'live' | 'sandbox' = 'live',
+  mode: WidgetChatMode = 'live',
 ): Promise<{
   sessionId: string;
   token?: string;
   isFirstTime: boolean;
   messages: WidgetChatMessage[];
 }> {
-  const stored = loadStoredSession(tenantId, agentId);
+  const stored = loadStoredSession(tenantId, agentId, mode);
   const base = apiBase.replace(/\/+$/, '');
   const url =
     mode === 'sandbox'
       ? `${base}/api/v1/tenant/knowledge/onboarding/sandbox/init`
       : `${base}/api/v1/public/chat/init`;
 
-  const payload: Record<string, string | undefined> = {
-    tenant_id: tenantId,
-    agent_id: agentId,
-  };
-  if (stored?.sessionId) {
-    payload.session_id = stored.sessionId;
-  }
-  if (stored?.token) {
-    payload.token = stored.token;
-  }
+  const requestInit = (session?: SessionRecord | null) => {
+    const payload: Record<string, string | undefined> = {
+      tenant_id: tenantId,
+      agent_id: agentId,
+    };
+    if (session?.sessionId) {
+      payload.session_id = session.sessionId;
+    }
+    if (session?.token) {
+      payload.token = session.token;
+    }
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: mode === 'sandbox' ? 'include' : 'same-origin',
-    body: JSON.stringify(payload),
-  });
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: mode === 'sandbox' ? 'include' : 'same-origin',
+      body: JSON.stringify(payload),
+    });
+  };
+
+  let res = await requestInit(stored);
+
+  // If the stored session was rejected (e.g., stale/invalid token or mode mismatch), clear and mint a fresh session once.
+  if (!res.ok && (res.status === 400 || res.status === 401) && (stored?.sessionId || stored?.token)) {
+    clearStoredSession(tenantId, agentId, mode);
+    res = await requestInit(null);
+  }
 
   if (!res.ok) {
     throw new Error(`Init failed with status: ${res.status}`);
@@ -90,7 +118,7 @@ export async function fetchInitChat(
     token: data.token,
   };
 
-  saveStoredSession(tenantId, agentId, newSession);
+  saveStoredSession(tenantId, agentId, newSession, mode);
 
   const rawMessages: Array<{ role: string; content?: string; text?: string; created_at?: string }> =
     data.messages || [];
@@ -163,10 +191,15 @@ export async function postChatMessage(
   const data = json.data || {};
 
   if (data.token) {
-    saveStoredSession(tenantId, agentId, {
-      sessionId: data.session_id || sessionId,
-      token: data.token,
-    });
+    saveStoredSession(
+      tenantId,
+      agentId,
+      {
+        sessionId: data.session_id || sessionId,
+        token: data.token,
+      },
+      mode,
+    );
   }
 
   return {
@@ -287,10 +320,15 @@ export async function postChatMessageStream(
         try {
           const data = JSON.parse(jsonStr);
           if (data.token) {
-            saveStoredSession(tenantId, agentId, {
-              sessionId: data.session_id || sessionId,
-              token: data.token,
-            });
+            saveStoredSession(
+              tenantId,
+              agentId,
+              {
+                sessionId: data.session_id || sessionId,
+                token: data.token,
+              },
+              mode,
+            );
           }
 
           if (data.event_type === 'token' && data.delta) {

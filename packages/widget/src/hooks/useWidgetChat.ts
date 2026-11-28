@@ -28,11 +28,12 @@ interface UseWidgetChatOptions {
 
 export function useWidgetChat({ options, config }: UseWidgetChatOptions) {
   const queryClient = useQueryClient();
+  const mode = options.mode || 'live';
   const [sessionId, setSessionId] = useState<string>(() => {
-    return loadStoredSession(options.tenantId, options.agentId)?.sessionId || '';
+    return loadStoredSession(options.tenantId, options.agentId, mode)?.sessionId || '';
   });
   const [token, setToken] = useState<string | undefined>(() => {
-    return loadStoredSession(options.tenantId, options.agentId)?.token;
+    return loadStoredSession(options.tenantId, options.agentId, mode)?.token;
   });
   const [isInitializing, setIsInitializing] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
@@ -40,7 +41,6 @@ export function useWidgetChat({ options, config }: UseWidgetChatOptions) {
   const greeting =
     config.initial_greeting || 'Hi there! How can I assist you with scheduling today?';
 
-  const mode = options.mode || 'live';
   const queryKey = useMemo(
     () => WIDGET_CHAT_KEYS.messages(mode, options.tenantId, options.agentId, sessionId),
     [mode, options.tenantId, options.agentId, sessionId],
@@ -65,6 +65,10 @@ export function useWidgetChat({ options, config }: UseWidgetChatOptions) {
         }
       } catch (err) {
         console.warn('[Schedulux Widget] Session init fallback:', err);
+        if (!isCancelled) {
+          setSessionId('');
+          setToken(undefined);
+        }
       } finally {
         if (!isCancelled) {
           setIsInitializing(false);
@@ -451,7 +455,7 @@ export function useWidgetChat({ options, config }: UseWidgetChatOptions) {
   );
 
   const resetSession = useCallback(async () => {
-    clearStoredSession(options.tenantId, options.agentId);
+    clearStoredSession(options.tenantId, options.agentId, mode);
     queryClient.removeQueries({ queryKey });
     setSessionId('');
     setToken(undefined);

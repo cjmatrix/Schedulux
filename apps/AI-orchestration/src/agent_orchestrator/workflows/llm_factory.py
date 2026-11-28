@@ -15,7 +15,7 @@ _ENV_PATH = os.path.abspath(
 )
 load_dotenv(_ENV_PATH)
 
-DEFAULT_GEMINI_MODEL = "gemini-1.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 
 
@@ -25,7 +25,7 @@ def _resolve_gemini_api_key() -> str:
 
 def build_gemini_model(
     temperature: float = 0.2,
-    max_tokens: int = 4096,
+    max_tokens: int = 65536,
     default_model: str = DEFAULT_GEMINI_MODEL,
 ) -> ChatGoogleGenerativeAI | None:
     """Build a Gemini chat model when GEMINI_API_KEY or GOOGLE_API_KEY is configured."""
@@ -47,7 +47,7 @@ def build_gemini_model(
 
 def build_groq_model(
     temperature: float = 0.2,
-    max_tokens: int = 4096,
+    max_tokens: int = 32768,
     default_model: str = DEFAULT_GROQ_MODEL,
 ) -> ChatGroq | None:
     """Build a Groq chat model when GROQ_API_KEY is configured."""
@@ -66,7 +66,7 @@ def build_groq_model(
 
 def get_primary_chat_model(
     temperature: float = 0.2,
-    max_tokens: int = 4096,
+    max_tokens: int = 65536,
     default_gemini_model: str = DEFAULT_GEMINI_MODEL,
     default_groq_model: str = DEFAULT_GROQ_MODEL,
 ) -> BaseChatModel:
@@ -93,7 +93,7 @@ def get_primary_chat_model(
 def get_fallback_chat_model(
     primary: BaseChatModel | None,
     temperature: float = 0.2,
-    max_tokens: int = 4096,
+    max_tokens: int = 65536,
     default_gemini_model: str = DEFAULT_GEMINI_MODEL,
     default_groq_model: str = DEFAULT_GROQ_MODEL,
 ) -> BaseChatModel | None:

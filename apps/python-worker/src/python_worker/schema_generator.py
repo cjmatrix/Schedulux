@@ -236,6 +236,8 @@ Under NO circumstances should you fabricate, assume, extrapolate, or invent serv
    - "agent_name": "{{Business Name}} AI Assistant" or business name receptionist.
    - "initial_greeting": Friendly greeting explicitly welcoming the user to the specific business name and offering to assist with the ACTUAL extracted services.
    - "quick_prompts": 3 relevant prompts referencing real services or inquiries for this business (e.g. "What services do you provide?", "Book an appointment", "What are your business hours?").
+   - "launcher_style": Always use "bubble" (standard circular launcher).
+   - "launcher_icon": Always use "chat" (standard chat bubble icon).
    - "theme": Set widget_config.theme using the Detected Website Theme below (when available):
      * "primary_color": Choose the single best primary brand hex color from `candidate_colors` matching the business aesthetic (avoid alert/error reds unless it is clearly the core brand color).
      * "theme_mode": Use the detected "theme_mode" ("light" or "dark").
@@ -322,8 +324,13 @@ Crawled Data:
     if not schema_dict.get("agent_id"):
         schema_dict["agent_id"] = f"agent_{tenant_id}_v1"
 
+    widget_cfg = schema_dict.setdefault("widget_config", {})
+    if widget_cfg.get("launcher_style") not in ("bubble", "pill", "bar"):
+        widget_cfg["launcher_style"] = "bubble"
+    if widget_cfg.get("launcher_icon") not in ("chat", "calendar", "help"):
+        widget_cfg["launcher_icon"] = "chat"
+
     if theme_hints:
-        widget_cfg = schema_dict.setdefault("widget_config", {})
         theme_cfg = widget_cfg.setdefault("theme", {})
         colors = theme_hints.get("candidate_colors") or []
         if not theme_cfg.get("primary_color") and colors:

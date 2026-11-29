@@ -26,7 +26,11 @@ export const SandboxSimulation: React.FC<SandboxSimulationProps> = ({
 
   const primaryColor = widgetConfig?.theme?.primary_color || '#4F46E5';
   const themeMode = widgetConfig?.theme?.theme_mode || 'light';
-  const launcherStyle = widgetConfig?.launcher_style || 'bubble';
+  const launcherStyle =
+    widgetConfig?.launcher_style &&
+    ['bubble', 'pill', 'bar'].includes(widgetConfig.launcher_style)
+      ? widgetConfig.launcher_style
+      : 'bubble';
 
   useEffect(() => {
     if (!mountRef.current) return;

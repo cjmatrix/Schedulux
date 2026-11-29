@@ -39,6 +39,8 @@ from agent_orchestrator.models.base import (  # noqa: F401
     HumanHandoffEmbed,
     KnowledgeAssetEmbed,
     KnowledgeBaseEmbed,
+    LauncherIcon,
+    LauncherStyle,
     LlmEngineEmbed,
     OperatingHoursEmbed,
     PatientFieldEmbed,

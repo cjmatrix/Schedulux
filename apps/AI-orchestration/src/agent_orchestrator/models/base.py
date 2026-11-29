@@ -70,6 +70,18 @@ class BusinessProfileEmbed(TolerantBaseModel):
     terminology: TerminologyEmbed | None = None
 
 
+class LauncherStyle(StrEnum):
+    BUBBLE = "bubble"
+    PILL = "pill"
+    BAR = "bar"
+
+
+class LauncherIcon(StrEnum):
+    CHAT = "chat"
+    CALENDAR = "calendar"
+    HELP = "help"
+
+
 class WidgetConfigEmbed(TolerantBaseModel):
     agent_name: str = "AI Assistant"
     agent_subtitle: str | None = "Typically replies instantly"
@@ -88,13 +100,27 @@ class WidgetConfigEmbed(TolerantBaseModel):
     position: str = "bottom-right"
     bottom_spacing_px: int = 20
     side_spacing_px: int = 20
-    launcher_style: str | None = "bubble"
-    launcher_icon: str = "chat"
+    launcher_style: LauncherStyle = LauncherStyle.BUBBLE
+    launcher_icon: LauncherIcon = LauncherIcon.CHAT
     sound_on_load: bool = False
     auto_expand_delay_seconds: int | None = None
     platform_sources: list[str] = Field(default_factory=list)
     whitelisted_domains: list[str] = Field(default_factory=list)
     theme: WidgetThemeEmbed = Field(default_factory=WidgetThemeEmbed)
+
+    @field_validator("launcher_style", mode="before")
+    @classmethod
+    def normalize_launcher_style(cls, v: Any) -> LauncherStyle:
+        if isinstance(v, str) and v.strip().lower() in ("bubble", "pill", "bar"):
+            return LauncherStyle(v.strip().lower())
+        return LauncherStyle.BUBBLE
+
+    @field_validator("launcher_icon", mode="before")
+    @classmethod
+    def normalize_launcher_icon(cls, v: Any) -> LauncherIcon:
+        if isinstance(v, str) and v.strip().lower() in ("chat", "calendar", "help"):
+            return LauncherIcon(v.strip().lower())
+        return LauncherIcon.CHAT
 
 
 class LlmEngineEmbed(TolerantBaseModel):

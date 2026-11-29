@@ -14,6 +14,8 @@ from agent_orchestrator.models.base import (
     BusinessProfileEmbed,
     DispatchStatus,
     GuardrailsEmbed,
+    LauncherIcon,
+    LauncherStyle,
     LlmEngineEmbed,
     OperatingHoursEmbed,
     PriceType,
@@ -216,8 +218,14 @@ class StrictWidgetConfigSchema(BaseModel):
     position: str | None = None
     bottom_spacing_px: int | None = None
     side_spacing_px: int | None = None
-    launcher_style: str | None = None
-    launcher_icon: str | None = None
+    launcher_style: LauncherStyle | None = Field(
+        default=None,
+        description="Floating widget launcher shape ('bubble', 'pill', or 'bar'). Keep 'bubble' unless the user explicitly asks to change it.",
+    )
+    launcher_icon: LauncherIcon | None = Field(
+        default=None,
+        description="Launcher icon ('chat', 'calendar', or 'help'). Keep 'chat' unless the user explicitly asks for another icon.",
+    )
     sound_on_load: bool | None = None
     auto_expand_delay_seconds: int | None = None
     platform_sources: list[str] | None = None

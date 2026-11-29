@@ -8,9 +8,18 @@ interface WidgetLauncherProps {
   onToggle: () => void;
 }
 
+const VALID_LAUNCHER_STYLES = new Set(['bubble', 'pill', 'bar']);
+const VALID_LAUNCHER_ICONS = new Set(['chat', 'calendar', 'help']);
+
 export function WidgetLauncher({ config, isOpen, onToggle }: WidgetLauncherProps): JSX.Element {
-  const style = config.launcher_style || 'bubble';
-  const iconType = config.launcher_icon || 'chat';
+  const style =
+    config.launcher_style && VALID_LAUNCHER_STYLES.has(config.launcher_style)
+      ? config.launcher_style
+      : 'bubble';
+  const iconType =
+    config.launcher_icon && VALID_LAUNCHER_ICONS.has(config.launcher_icon)
+      ? config.launcher_icon
+      : 'chat';
 
   const renderIcon = () => {
     if (isOpen) {
@@ -27,7 +36,7 @@ export function WidgetLauncher({ config, isOpen, onToggle }: WidgetLauncherProps
   };
 
   const labelText =
-    config.launcher_style === 'pill' || config.launcher_style === 'bar'
+    style === 'pill' || style === 'bar'
       ? isOpen
         ? 'Close'
         : 'Book with AI'

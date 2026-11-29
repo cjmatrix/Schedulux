@@ -70,6 +70,18 @@ class SelectionMode(str, Enum):
     USER_SELECTABLE = "user_selectable"
     AUTO_ASSIGN = "auto_assign"
 
+
+class LauncherStyle(str, Enum):
+    BUBBLE = "bubble"
+    PILL = "pill"
+    BAR = "bar"
+
+
+class LauncherIcon(str, Enum):
+    CHAT = "chat"
+    CALENDAR = "calendar"
+    HELP = "help"
+
 class StrictResourceRequirementSchema(BaseModel):
     model_config = ConfigDict(extra="ignore")
     role: Optional[str] = None
@@ -166,8 +178,8 @@ class StrictWidgetConfigSchema(BaseModel):
     position: Optional[str] = None
     bottom_spacing_px: Optional[int] = None
     side_spacing_px: Optional[int] = None
-    launcher_style: Optional[str] = None
-    launcher_icon: Optional[str] = None
+    launcher_style: Optional[LauncherStyle] = None
+    launcher_icon: Optional[LauncherIcon] = None
     sound_on_load: Optional[bool] = None
     auto_expand_delay_seconds: Optional[int] = None
     platform_sources: Optional[list[str]] = None

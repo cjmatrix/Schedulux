@@ -124,6 +124,7 @@ export function getWidgetStyles(config?: Partial<WidgetConfig>, inline?: boolean
 
     /* Floating Launcher Button */
     .schedulux-launcher {
+      position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: center;

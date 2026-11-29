@@ -21,6 +21,7 @@ export function getWidgetStyles(config?: Partial<WidgetConfig>, inline?: boolean
 
   const isLeft = position.includes('left');
   const isTop = position.includes('top');
+  const isDark = theme.theme_mode === 'dark';
 
   return `
     :host {
@@ -760,6 +761,20 @@ export function getWidgetStyles(config?: Partial<WidgetConfig>, inline?: boolean
     }
     .schedulux-powered-by a:hover {
       text-decoration: underline;
+    }
+
+    .schedulux-demo-notice {
+      padding: 7px 14px;
+      font-size: 11px;
+      line-height: 1.4;
+      background: ${isDark ? 'rgba(245, 158, 11, 0.14)' : '#FFFBEB'};
+      color: ${isDark ? '#FDE68A' : '#92400E'};
+      border-bottom: 1px solid ${isDark ? 'rgba(245, 158, 11, 0.25)' : '#FDE68A'};
+      flex-shrink: 0;
+    }
+    .schedulux-demo-notice strong {
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
 
     /* Keyframes */

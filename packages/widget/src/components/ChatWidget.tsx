@@ -106,6 +106,12 @@ export function ChatWidget({ options, config }: ChatWidgetProps): JSX.Element {
           onReset={resetSession}
           inline={options.inline}
         />
+        <div className="schedulux-demo-notice" role="note">
+          <span>
+            Portfolio preview: Public SMS delivery is restricted. If prompted for OTP, enter{' '}
+            <strong>123456</strong> or <strong>000000</strong>.
+          </span>
+        </div>
         <MessageList
           messages={messages}
           isTyping={isTyping}

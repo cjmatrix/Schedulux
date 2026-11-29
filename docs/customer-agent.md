@@ -22,7 +22,7 @@ flowchart TD
 
     Sup -->|"emergency or handoff"| Handoff["handoff_agent\nDeterministic Escalation & Contact Override"]
     Sup -->|"booking"| Booking["booking_agent\nCustom Tool Loop (max_steps=10)\n+ Deterministic Fast-Path"]
-    Sup -->|"faq"| Faq["faq_agent\ncreate_react_agent (recursion_limit=6)"]
+    Sup -->|"faq"| Faq["faq_agent\ncreate_react_agent (recursion_limit=10)"]
     Sup -->|"compound: faq + booking\n(Parallel Fan-Out)"| Booking
     Sup -->|"compound: faq + booking\n(Parallel Fan-Out)"| Faq
 
@@ -112,7 +112,7 @@ In `process_customer_chat` and `process_customer_chat_stream`, Phase 1 uses `asy
 - **Deterministic Fast-Path (`format_deterministic_fast_path`):** Intercepts successful JSON responses from `send_booking_otp`, `verify_booking_otp`, `book_appointment`, `reschedule_appointment`, `cancel_appointment`, and `get_customer_bookings` and renders verified Markdown confirmation cards in `<5ms` with zero extra LLM summary tokens.
 
 ### FAQ Agent, Synthesizer & Resilience
-- **Hybrid RAG FAQ Specialist (`faq.py`):** Runs `create_react_agent` (`recursion_limit=6`) backed by `search_knowledge_base` (Voyage dense + BM25 sparse Qdrant hybrid search + Voyage reranking) plus service/resource catalog search and the business owner's `supervisor_prompt`.
+- **Hybrid RAG FAQ Specialist (`faq.py`):** Runs `create_react_agent` (`recursion_limit=10`) backed by `search_knowledge_base` (Voyage dense + BM25 sparse Qdrant hybrid search + Voyage reranking) plus service/resource catalog search and the business owner's `supervisor_prompt`.
 - **Compound Synthesizer (`node_synthesizer`):** Passes single-specialist replies straight through with zero overhead; on compound turns, merges FAQ and booking answers while resolving contradictory disclaimers.
 - **SSE Token Filtering & Provider Failover:** `process_customer_chat_stream` streams `on_chat_model_stream` tokens only from `booking_agent`, `faq_agent`, and `synthesizer` (hiding internal supervisor JSON), uses **Gemini primary → Groq fallback** across all LLM calls (`llm_factory.py`), and persists the final assistant message and token usage concurrently via `asyncio.gather`.
 - **Correlated Observability (LangSmith + OTel → Kafka → OpenSearch):** Every run attaches `LangChainTracer(project_name="customer-agent")` with `otel_trace_id` metadata alongside OTLP gRPC (`:4317`) spans and logs routed through **OTel Collector → Kafka (`otel-traces`, `otel-logs`) → `otel-ingestor` → OpenSearch** (and metrics to Grafana Cloud).

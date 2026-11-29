@@ -374,7 +374,7 @@ async def process_customer_chat(
 
     tracker = TokenUsageTracker()
     run_config: dict[str, Any] = {
-        "recursion_limit": 8,
+        "recursion_limit": 20,
         "callbacks": [tracker, LangChainTracer(project_name="customer-agent")],
         "run_name": f"CustomerChat:{agent_id}",
         "tags": tags,
@@ -625,7 +625,7 @@ async def process_customer_chat_stream(
 
     tracker = TokenUsageTracker()
     run_config: dict[str, Any] = {
-        "recursion_limit": 8,
+        "recursion_limit": 20,
         "callbacks": [tracker, LangChainTracer(project_name="customer-agent")],
         "run_name": f"CustomerChatStream:{agent_id}",
         "tags": tags,

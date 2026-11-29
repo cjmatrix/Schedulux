@@ -175,7 +175,7 @@ async def run_faq_agent(
         prompt=SystemMessage(content=system_prompt),
     )
 
-    agent_config: RunnableConfig = {**(config or {}), "recursion_limit": 6}
+    agent_config: RunnableConfig = {**(config or {}), "recursion_limit": 10}
 
     try:
         result = await agent.ainvoke(

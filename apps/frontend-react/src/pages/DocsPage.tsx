@@ -147,7 +147,6 @@ const CANVAS_MODULES = [
     color: 'text-rose-600 bg-rose-50',
     items: [
       'SMS Phone Verification (OTP): require a 6-digit code globally or only on specific high-value services',
-      'Privacy Scrubbing (PHI): extra confidentiality protection for clinics and sensitive consultations',
       'Emergency Triage: instant safety reply when customers mention urgent keywords you define',
       'Human Handoff: automatically direct complex or sensitive topics to your team contact info',
     ],
@@ -208,7 +207,7 @@ const WIDGET_CONTROLS = [
   },
   {
     label: 'Assistant Identity & Prompts',
-    values: 'Display name, subtitle, custom avatar/logo URL, welcome greeting, input placeholder, and up to 3 quick-tap starter questions',
+    values: 'Display name, subtitle, welcome greeting, input placeholder, and up to 3 quick-tap starter questions',
   },
   {
     label: 'Screen Position & Behavior',

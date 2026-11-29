@@ -9,6 +9,7 @@ from python_worker.queues import get_redis_client, publish_schema_failure_event
 from python_worker.schema_validator import (
     GeneratedAgentDraftSchema,
     StrictDraftPatchValidator,
+    uniquify_inventory_ids,
     validate_and_sanitize_schema,
 )
 
@@ -111,12 +112,7 @@ async def generate_agent_schema(crawled_data: dict, tenant_id: str, url: str) ->
                     "dispatch_status": "active",
                     "custom_shift_overrides": {}
                 }
-            ],
-            "runtime_meta": {
-                "template_id": "tpl_medical_dental_v2",
-                "compiler_mode": "mock",
-                "inferred_fields": ["operating_hours", "services", "resources"]
-            }
+            ]
         }
 
     def _create_llm(provider: str):
@@ -185,7 +181,7 @@ Under NO circumstances should you fabricate, assume, extrapolate, or invent serv
    - "booking_mode":
      * "time_slot": For appointments booked at specific clock hours/minutes (e.g. consultations, appointments, medical/dental visits, haircuts, detailing sessions).
      * "date_range": For bookings spanning multiple calendar days (e.g. hotel room stays, multi-day equipment rentals).
-   - "duration_minutes": Duration in minutes if explicitly stated on the site. If NOT stated, use 30 min (or 60 for date_range) and record "services[].duration_minutes" in runtime_meta.inferred_fields.
+   - "duration_minutes": Duration in minutes if explicitly stated on the site. If NOT stated, use 30 min (or 60 for date_range).
    - "buffer_minutes": 0 (unless explicitly specified on site).
    - "price":
      * Extract real prices if explicitly mentioned on the site: {{"type": "fixed"|"starting_at"|"hourly"|"free", "amount": float, "currency": "USD" (or local currency)}}.
@@ -225,7 +221,6 @@ Under NO circumstances should you fabricate, assume, extrapolate, or invent serv
    - Extract actual business days and open/close times if explicitly stated on the site.
    - If operating hours are NOT stated on the site:
      * Provide standard business hours (Monday-Friday 09:00-17:00, Saturday/Sunday closed []).
-     * Add "operating_hours" to runtime_meta.inferred_fields.
 
 5. SCHEDULING ENGINE & GUARDRAILS:
    - Set scheduling_engine.booking_mode and scheduling_engine.default_booking_mode to match the predominant service mode ("time_slot" or "date_range").
@@ -237,9 +232,6 @@ Under NO circumstances should you fabricate, assume, extrapolate, or invent serv
    - "initial_greeting": Friendly greeting explicitly welcoming the user to the specific business name and offering to assist with the ACTUAL extracted services.
    - "quick_prompts": 3 relevant prompts referencing real services or inquiries for this business (e.g. "What services do you provide?", "Book an appointment", "What are your business hours?").
    - "supervisor_prompt": Operational instructions for the AI receptionist, tailored ONLY to the actual services and business facts discovered.
-
-7. RUNTIME META:
-   - List any field that had to use fallback defaults in `runtime_meta.inferred_fields` (e.g. ["operating_hours", "services[0].duration_minutes"]).
 
 Crawled Data:
 {crawled_data}
@@ -338,6 +330,7 @@ async def process_schema_generation(job_or_data, token=None):
             schema = validated_schema
         else:
             print(f"[Schema Worker] Validation WARNING - StrictDraftPatchValidator detected issues: {validation_errors}", flush=True)
+            uniquify_inventory_ids(schema)
 
         redis = get_redis_client()
         draft_key = f"agent:draft:{tenant_id}:{job_id}"

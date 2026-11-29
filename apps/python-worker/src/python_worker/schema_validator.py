@@ -219,16 +219,6 @@ class StrictDraftPatchValidator(BaseModel):
     widget_config: Optional[StrictWidgetConfigSchema] = None
     guardrails: Optional[StrictGuardrailsSchema] = None
     supervisor_prompt: Optional[str] = None
-    runtime_meta: Optional[dict] = None
-
-
-class StrictRuntimeMetaSchema(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    template_id: Optional[str] = "tpl_standard_v2"
-    compiler_mode: Optional[str] = "deterministic_strict"
-    inferred_fields: Optional[list[str]] = None
-    validation_status: Optional[str] = "valid"
-    validation_errors: Optional[list[str]] = None
 
 
 class GeneratedAgentDraftSchema(BaseModel):
@@ -245,10 +235,9 @@ class GeneratedAgentDraftSchema(BaseModel):
     widget_config: Optional[StrictWidgetConfigSchema] = None
     guardrails: Optional[StrictGuardrailsSchema] = None
     supervisor_prompt: Optional[str] = None
-    runtime_meta: Optional[StrictRuntimeMetaSchema] = None
 
 
-_HEX_SUFFIX_RE = re.compile(r"_[0-9a-f]{6}$")
+_HEX_SUFFIX_RE = re.compile(r"_[0-9a-f]{6,}$")
 
 
 def _slugify(value: str, fallback: str) -> str:
@@ -264,11 +253,11 @@ def _ensure_hex_id(raw_id: Optional[str], prefix: str, name: Optional[str]) -> s
         base = f"{prefix}_{_slugify(base, prefix)}"
     if _HEX_SUFFIX_RE.search(base):
         return base
-    return f"{base}_{secrets.token_hex(3)}"
+    return f"{base}_{secrets.token_hex(4)}"
 
 
-def _uniquify_inventory_ids(cleaned: dict) -> None:
-    """Appends a 6-char random hex suffix to resource_id & service_id and remaps references."""
+def uniquify_inventory_ids(cleaned: dict) -> None:
+    """Append a random hex suffix to resource_id & service_id and remap references."""
     resource_id_map: dict[str, str] = {}
 
     resources = cleaned.get("resources")
@@ -300,6 +289,9 @@ def _uniquify_inventory_ids(cleaned: dict) -> None:
                         ]
 
 
+_uniquify_inventory_ids = uniquify_inventory_ids
+
+
 def validate_and_sanitize_schema(schema: dict) -> tuple[dict, bool, list[str]]:
     """
     Validates and cleans the generated draft schema using StrictDraftPatchValidator.
@@ -317,6 +309,7 @@ def validate_and_sanitize_schema(schema: dict) -> tuple[dict, bool, list[str]]:
         validated = StrictDraftPatchValidator.model_validate(schema)
         
         cleaned = copy.deepcopy(schema)
+        cleaned.pop("runtime_meta", None)
         
         if validated.business_profile:
             cleaned["business_profile"] = validated.business_profile.model_dump(mode="json", exclude_none=True)
@@ -334,13 +327,17 @@ def validate_and_sanitize_schema(schema: dict) -> tuple[dict, bool, list[str]]:
             cleaned["guardrails"] = validated.guardrails.model_dump(mode="json", exclude_none=True)
         if validated.supervisor_prompt is not None:
             cleaned["supervisor_prompt"] = validated.supervisor_prompt
-        if validated.runtime_meta:
-            cleaned["runtime_meta"] = validated.runtime_meta.model_dump(mode="json", exclude_none=True)
 
-        _uniquify_inventory_ids(cleaned)
+        uniquify_inventory_ids(cleaned)
         return cleaned, True, []
     except ValidationError as ve:
+        fallback = copy.deepcopy(schema)
+        fallback.pop("runtime_meta", None)
+        uniquify_inventory_ids(fallback)
         errors = [f"{'.'.join(str(loc) for loc in err['loc'])}: {err['msg']}" for err in ve.errors()]
-        return schema, False, errors
+        return fallback, False, errors
     except Exception as e:
-        return schema, False, [str(e)]
+        fallback = copy.deepcopy(schema)
+        fallback.pop("runtime_meta", None)
+        uniquify_inventory_ids(fallback)
+        return fallback, False, [str(e)]

@@ -44,9 +44,7 @@ export class CorsOriginGuard implements CanActivate, OnModuleInit {
   private isDomainAllowed(requestHost: string, whitelistedDomains: string[]): boolean {
     const host = this.normalizeHostname(requestHost);
 
-    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
-      return true;
-    }
+    
 
     const frontendUrl = process.env.FRONTEND_URL;
     if (frontendUrl && this.normalizeHostname(frontendUrl) === host) {

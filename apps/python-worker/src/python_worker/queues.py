@@ -157,7 +157,11 @@ async def publish_document_status_update(
 
 
 async def publish_schema_generation_job(
-    tenant_id: str, url: str, job_id: str, crawled_data: dict
+    tenant_id: str,
+    url: str,
+    job_id: str,
+    crawled_data: dict,
+    theme_hints: dict | None = None,
 ) -> None:
     """Stores crawled markdown in Redis (Claim Check) and enqueues schema generation on SQS."""
     redis = get_redis_client()
@@ -175,6 +179,7 @@ async def publish_schema_generation_job(
         "url": url,
         "job_id": job_id,
         "crawled_data_redis_key": schema_data_key,
+        "theme_hints": theme_hints or {},
     }
     headers: dict[str, Any] = {}
     inject_trace_context(headers, payload)

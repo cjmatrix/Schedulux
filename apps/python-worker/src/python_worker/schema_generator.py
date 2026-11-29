@@ -26,7 +26,12 @@ for env_path in [
     if os.path.exists(env_path):
         load_dotenv(env_path)
 
-async def generate_agent_schema(crawled_data: dict, tenant_id: str, url: str) -> dict:
+async def generate_agent_schema(
+    crawled_data: dict,
+    tenant_id: str,
+    url: str,
+    theme_hints: dict | None = None,
+) -> dict:
     """
     Generates a Schedulux agent_runtime_config JSON payload using LangChain with_structured_output.
     Prefers Groq (openai/gpt-oss-120b) for ultra-fast structured synthesis, falling back to Gemini.
@@ -227,16 +232,25 @@ Under NO circumstances should you fabricate, assume, extrapolate, or invent serv
    - Set default_lead_time_hours (default 2), max_advance_booking_days (default 60), cancellation_window_hours (default 24), and hold_duration_minutes (default 10).
    - Set guardrails.verification_policy with require_otp_for_new_booking (default false).
 
-6. WIDGET CONFIGURATION & SUPERVISOR PROMPT:
+6. WIDGET CONFIGURATION, THEME & SUPERVISOR PROMPT:
    - "agent_name": "{{Business Name}} AI Assistant" or business name receptionist.
    - "initial_greeting": Friendly greeting explicitly welcoming the user to the specific business name and offering to assist with the ACTUAL extracted services.
    - "quick_prompts": 3 relevant prompts referencing real services or inquiries for this business (e.g. "What services do you provide?", "Book an appointment", "What are your business hours?").
+   - "theme": Set widget_config.theme using the Detected Website Theme below (when available):
+     * "primary_color": Choose the single best primary brand hex color from `candidate_colors` matching the business aesthetic (avoid alert/error reds unless it is clearly the core brand color).
+     * "theme_mode": Use the detected "theme_mode" ("light" or "dark").
+     * "border_radius": Use the detected "border_radius" if present (e.g. "12px").
+     * "font_family": Use the detected "font_family" if present.
+     * Leave `header_text_color`, `user_bubble_text`, `agent_bubble_bg`, and `agent_bubble_text` unset so contrast is computed automatically.
    - "supervisor_prompt": Operational instructions for the AI receptionist, tailored ONLY to the actual services and business facts discovered.
+
+Detected Website Theme Hints:
+{theme_hints}
 
 Crawled Data:
 {crawled_data}
 """,
-        input_variables=["tenant_id", "url", "crawled_data"],
+        input_variables=["tenant_id", "url", "crawled_data", "theme_hints"],
     )
 
     def _format_crawled_data(raw_data: dict | object, max_total_chars: int) -> str:
@@ -276,10 +290,12 @@ Crawled Data:
             structured_llm = llm.with_structured_output(GeneratedAgentDraftSchema)
             chain = prompt | structured_llm
 
+            theme_hints_str = json.dumps(theme_hints) if theme_hints else "None detected (use clean defaults)"
             structured_result = await chain.ainvoke({
                 "tenant_id": tenant_id,
                 "url": url,
                 "crawled_data": active_crawl_text,
+                "theme_hints": theme_hints_str,
             })
 
             if structured_result:
@@ -306,6 +322,19 @@ Crawled Data:
     if not schema_dict.get("agent_id"):
         schema_dict["agent_id"] = f"agent_{tenant_id}_v1"
 
+    if theme_hints:
+        widget_cfg = schema_dict.setdefault("widget_config", {})
+        theme_cfg = widget_cfg.setdefault("theme", {})
+        colors = theme_hints.get("candidate_colors") or []
+        if not theme_cfg.get("primary_color") and colors:
+            theme_cfg["primary_color"] = colors[0]
+        if not theme_cfg.get("theme_mode") and theme_hints.get("theme_mode"):
+            theme_cfg["theme_mode"] = theme_hints["theme_mode"]
+        if not theme_cfg.get("border_radius") and theme_hints.get("border_radius"):
+            theme_cfg["border_radius"] = theme_hints["border_radius"]
+        if not theme_cfg.get("font_family") and theme_hints.get("font_family"):
+            theme_cfg["font_family"] = theme_hints["font_family"]
+
     print(f"[Schema Generator] Generated valid schema via with_structured_output.", flush=True)
     return schema_dict
 
@@ -323,6 +352,7 @@ async def process_schema_generation(job_or_data, token=None):
     url = data.get("url")
     job_id = data.get("job_id")
     crawled_data = data.get("crawled_data")
+    theme_hints = data.get("theme_hints") or {}
     redis_key: str | None = None
     if not crawled_data and job_id:
         redis_key = data.get("crawled_data_redis_key") or f"crawl:schema_data:{job_id}"
@@ -334,7 +364,9 @@ async def process_schema_generation(job_or_data, token=None):
     print(f"[Schema Worker] Processing schema generation for tenant: {tenant_id}, URL: {url}, job_id: {job_id}", flush=True)
 
     try:
-        schema = await generate_agent_schema(crawled_data, tenant_id, url)
+        schema = await generate_agent_schema(
+            crawled_data, tenant_id, url, theme_hints=theme_hints
+        )
 
         validated_schema, is_valid, validation_errors = validate_and_sanitize_schema(schema)
         if is_valid:

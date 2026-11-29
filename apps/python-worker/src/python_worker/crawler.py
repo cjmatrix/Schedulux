@@ -46,9 +46,118 @@ browser_cfg = BrowserConfig(
 )
 
 
+THEME_EXTRACTION_JS = """
+try {
+  const toRgb = (raw) => {
+    if (!raw || typeof raw !== 'string') return null;
+    const s = raw.trim();
+    if (s === 'transparent' || s === 'none') return null;
+    const rgbMatch = s.match(/rgba?\\((\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)(?:\\s*,\\s*([\\d.]+))?\\)/i);
+    if (rgbMatch) {
+      const a = rgbMatch[4] !== undefined ? parseFloat(rgbMatch[4]) : 1;
+      if (a < 0.25) return null;
+      return [parseInt(rgbMatch[1], 10), parseInt(rgbMatch[2], 10), parseInt(rgbMatch[3], 10)];
+    }
+    const hexMatch = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (hexMatch) {
+      let h = hexMatch[1];
+      if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+    }
+    return null;
+  };
+  const rgbToHex = ([r, g, b]) =>
+    '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('').toUpperCase();
+  const isNeutral = ([r, g, b]) => {
+    const spread = Math.max(r, g, b) - Math.min(r, g, b);
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return spread < 22 || luma > 235 || luma < 18;
+  };
+  const colorScores = new Map();
+  const addColor = (raw, weight) => {
+    const rgb = toRgb(raw);
+    if (!rgb || isNeutral(rgb)) return;
+    const hex = rgbToHex(rgb);
+    const prev = colorScores.get(hex) || { rgb, score: 0 };
+    prev.score += weight;
+    colorScores.set(hex, prev);
+  };
+
+  const metaTheme = document.querySelector('meta[name="theme-color"]')?.getAttribute('content');
+  if (metaTheme) addColor(metaTheme, 25);
+
+  const rootStyle = getComputedStyle(document.documentElement);
+  for (const prop of ['--primary', '--primary-color', '--brand', '--brand-color', '--accent', '--accent-color', '--theme-color']) {
+    const val = rootStyle.getPropertyValue(prop);
+    if (val) addColor(val, 22);
+  }
+
+  const ctaEls = document.querySelectorAll('button, [type="submit"], [role="button"], a[class*="btn"], a[class*="button"], a[class*="cta"]');
+  let ctaCount = 0;
+  let detectedRadius = null;
+  for (const el of ctaEls) {
+    if (ctaCount++ > 35) break;
+    const cs = getComputedStyle(el);
+    addColor(cs.backgroundColor, 15);
+    addColor(cs.borderColor, 6);
+    if (!detectedRadius && cs.borderRadius) {
+      const rVal = parseFloat(cs.borderRadius);
+      if (!Number.isNaN(rVal) && rVal >= 2 && rVal <= 28) {
+        detectedRadius = `${Math.round(Math.max(6, Math.min(24, rVal)))}px`;
+      }
+    }
+  }
+
+  const linkEls = document.querySelectorAll('header a, nav a, h1, h2');
+  let linkCount = 0;
+  for (const el of linkEls) {
+    if (linkCount++ > 30) break;
+    const cs = getComputedStyle(el);
+    addColor(cs.color, 4);
+  }
+
+  const sorted = [...colorScores.entries()].sort((a, b) => b[1].score - a[1].score);
+  const candidates = [];
+  const chosenRgbs = [];
+  for (const [hex, info] of sorted) {
+    const tooClose = chosenRgbs.some(([r, g, b]) =>
+      (r - info.rgb[0]) ** 2 + (g - info.rgb[1]) ** 2 + (b - info.rgb[2]) ** 2 < 1600
+    );
+    if (!tooClose) {
+      candidates.push(hex);
+      chosenRgbs.push(info.rgb);
+      if (candidates.length >= 3) break;
+    }
+  }
+
+  const bodyStyle = getComputedStyle(document.body);
+  const htmlStyle = getComputedStyle(document.documentElement);
+  const bgRgb = toRgb(bodyStyle.backgroundColor) || toRgb(htmlStyle.backgroundColor);
+  let themeMode = 'light';
+  let backgroundColor = null;
+  if (bgRgb) {
+    backgroundColor = rgbToHex(bgRgb);
+    const bgLuma = 0.2126 * bgRgb[0] + 0.7152 * bgRgb[1] + 0.0722 * bgRgb[2];
+    if (bgLuma < 95) themeMode = 'dark';
+  }
+
+  return {
+    candidate_colors: candidates,
+    theme_mode: themeMode,
+    background_color: backgroundColor,
+    border_radius: detectedRadius,
+    font_family: bodyStyle.fontFamily ? bodyStyle.fontFamily.slice(0, 120) : null,
+  };
+} catch (e) {
+  return {};
+}
+"""
+
+
 def _build_run_config(
     wait_until: str = "domcontentloaded",
     delay_before_return_html: float = 0.1,
+    js_code: str | None = None,
 ) -> CrawlerRunConfig:
     """Constructs a consistent CrawlerRunConfig with increased page timeout for slow JS sites."""
     return CrawlerRunConfig(
@@ -63,11 +172,39 @@ def _build_run_config(
         page_timeout=90000,
         wait_until=wait_until,
         delay_before_return_html=delay_before_return_html,
+        js_code=js_code,
     )
 
 
 run_cfg = _build_run_config()
-homepage_fallback_run_cfg = _build_run_config(wait_until="commit", delay_before_return_html=2.0)
+homepage_run_cfg = _build_run_config(js_code=THEME_EXTRACTION_JS)
+homepage_fallback_run_cfg = _build_run_config(
+    wait_until="commit", delay_before_return_html=2.0, js_code=THEME_EXTRACTION_JS
+)
+
+
+def _extract_theme_hints(result) -> dict:
+    """Safely extract candidate CSS/theme tokens from Crawl4AI's homepage js_execution_result."""
+    raw = getattr(result, "js_execution_result", None)
+    if not isinstance(raw, dict) or not raw.get("success"):
+        return {}
+    results = raw.get("results")
+    if not isinstance(results, list) or not results:
+        return {}
+    payload = results[0]
+    if not isinstance(payload, dict) or payload.get("success") is False:
+        return {}
+    cleaned: dict = {}
+    colors = payload.get("candidate_colors")
+    if isinstance(colors, list) and colors:
+        cleaned["candidate_colors"] = [str(c) for c in colors[:3] if c]
+    if payload.get("theme_mode") in ("light", "dark"):
+        cleaned["theme_mode"] = payload["theme_mode"]
+    if payload.get("border_radius"):
+        cleaned["border_radius"] = str(payload["border_radius"])
+    if payload.get("font_family"):
+        cleaned["font_family"] = str(payload["font_family"])
+    return cleaned
 
 
 JUNK_REGEX = re.compile(
@@ -268,8 +405,8 @@ async def select_relevant_links_with_llm(
 
 
 async def _fetch_homepage_result(crawler: AsyncWebCrawler, target_url: str):
-    """Fetches homepage, falling back to wait_until='commit' if domcontentloaded times out."""
-    result = await crawler.arun(url=target_url, config=run_cfg)
+    """Fetches homepage with theme extraction JS, falling back to wait_until='commit' on timeout."""
+    result = await crawler.arun(url=target_url, config=homepage_run_cfg)
     error_msg = getattr(result, "error_message", "") or ""
     if not getattr(result, "success", False) and "timeout" in error_msg.lower():
         print(
@@ -290,7 +427,11 @@ def _format_crawl_error(exc: Exception) -> str:
     return f"Website crawl failed: {raw}"
 
 
-async def crawl_site_knowledge(target_url: str, tenant_id: str = "default") -> dict:
+async def crawl_site_knowledge(
+    target_url: str,
+    tenant_id: str = "default",
+    theme_hints_out: dict | None = None,
+) -> dict:
     semaphore = asyncio.Semaphore(2)
     site_knowledge = {}
     urls_to_crawl = []
@@ -338,6 +479,11 @@ async def crawl_site_knowledge(target_url: str, tenant_id: str = "default") -> d
                 raise PermanentCrawlError("Homepage contained no readable content or extractable text.")
 
             site_knowledge[target_url] = clean_home_md
+            if theme_hints_out is not None:
+                extracted_theme = _extract_theme_hints(initial_result)
+                if extracted_theme:
+                    theme_hints_out.update(extracted_theme)
+                    print(f"[Crawl] Extracted theme hints: {extracted_theme}", flush=True)
 
         raw_links = initial_result.links.get("internal", [])
 
@@ -404,9 +550,13 @@ async def process_crawl_job(data: dict):
 
         last_exc: Exception | None = None
         knowledge: dict | None = None
+        theme_hints: dict = {}
         for attempt in range(1, MAX_CRAWL_ATTEMPTS + 1):
             try:
-                knowledge = await crawl_site_knowledge(url, tenant_id=tenant_id)
+                theme_hints.clear()
+                knowledge = await crawl_site_knowledge(
+                    url, tenant_id=tenant_id, theme_hints_out=theme_hints
+                )
                 break
             except PermanentCrawlError as exc:
                 last_exc = exc
@@ -433,6 +583,7 @@ async def process_crawl_job(data: dict):
                 url=url,
                 job_id=job_id,
                 crawled_data=knowledge,
+                theme_hints=theme_hints,
             )
 
         status_payload["status"] = "completed"

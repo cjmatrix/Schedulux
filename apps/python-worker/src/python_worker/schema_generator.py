@@ -239,15 +239,25 @@ Crawled Data:
         input_variables=["tenant_id", "url", "crawled_data"],
     )
 
-    if isinstance(crawled_data, dict):
-        formatted_pages = []
-        for page_url, markdown in crawled_data.items():
-            clean_md = (markdown or "").strip()
-            if clean_md:
-                formatted_pages.append(f"=== PAGE: {page_url} ===\n{clean_md}")
-        crawl_text = "\n\n".join(formatted_pages)[:25000]
-    else:
-        crawl_text = str(crawled_data)[:25000]
+    def _format_crawled_data(raw_data: dict | object, max_total_chars: int) -> str:
+        """Format crawled pages with a per-page character budget so late pages aren't dropped."""
+        if not isinstance(raw_data, dict):
+            return str(raw_data)[:max_total_chars]
+
+        non_empty = [
+            (page_url, (markdown or "").strip())
+            for page_url, markdown in raw_data.items()
+            if (markdown or "").strip()
+        ]
+        if not non_empty:
+            return ""
+
+        per_page_budget = max(800, (max_total_chars - len(non_empty) * 80) // len(non_empty))
+        formatted_pages = [
+            f"=== PAGE: {page_url} ===\n{clean_md[:per_page_budget]}"
+            for page_url, clean_md in non_empty
+        ]
+        return "\n\n".join(formatted_pages)[:max_total_chars]
 
     structured_result = None
     last_err = None
@@ -258,7 +268,9 @@ Crawled Data:
             continue
 
         try:
-            active_crawl_text = crawl_text[:12000] if provider == "groq" else crawl_text
+            active_crawl_text = _format_crawled_data(
+                crawled_data, 12000 if provider == "groq" else 25000
+            )
             print(f"[Schema Generator] Attempting structured synthesis with provider '{provider}'...", flush=True)
 
             structured_llm = llm.with_structured_output(GeneratedAgentDraftSchema)

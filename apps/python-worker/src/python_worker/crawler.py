@@ -25,8 +25,7 @@ except ImportError:
     ChatGroq = None
 
 
-DEFAULT_MIN_LINKS = 4
-DEFAULT_MAX_LINKS = 6
+DEFAULT_MAX_LINKS = 10
 MAX_CRAWL_ATTEMPTS = 3
 CRAWL_RETRY_BACKOFF_SECONDS = (5, 15)
 
@@ -79,15 +78,6 @@ JUNK_REGEX = re.compile(
     r'login|signin|sign-in|signup|sign-up|register|auth|password|account|profile|dashboard|'
     r'cart|checkout|basket|order-status|wishlist|'
     r'wp-content|wp-includes|wp-admin|wp-json|xmlrpc|cgi-bin)/?',
-    re.IGNORECASE
-)
-
-
-SERVICE_KEYWORDS = re.compile(
-    r'(service|treatment|procedure|pricing|price|cost|rate|package|menu|'
-    r'booking|book|appointment|schedule|reservation|'
-    r'staff|team|doctor|dentist|therapist|specialist|provider|practitioner|'
-    r'about|contact|facility|rooms|hours|location)',
     re.IGNORECASE
 )
 
@@ -157,14 +147,8 @@ def extract_and_score_candidate_links(base_url: str, raw_links: list) -> list[di
         if JUNK_REGEX.search(clean_path):
             continue
 
-      
-        score = 0
-        score += len(SERVICE_KEYWORDS.findall(clean_path)) * 10
-        score += len(SERVICE_KEYWORDS.findall(text)) * 8
-
-
         depth = len([seg for seg in clean_path.split('/') if seg])
-        score += max(0, 5 - depth)
+        score = max(0, 5 - depth)
 
         if normalized_url not in seen or score > seen[normalized_url]['score']:
             seen[normalized_url] = {
@@ -216,20 +200,18 @@ def _get_classifier_llm():
 async def select_relevant_links_with_llm(
     base_url: str,
     candidates: list[dict],
-    min_links: int = DEFAULT_MIN_LINKS,
     max_links: int = DEFAULT_MAX_LINKS
 ) -> list[str]:
  
     if not candidates:
         return []
 
-  
-    if len(candidates) <= min_links:
-        print(f"[Crawl Link Selector] Site has only {len(candidates)} candidate links <= min {min_links}. Selecting all.")
+    if len(candidates) <= max_links:
+        print(f"[Crawl Link Selector] Site has only {len(candidates)} candidate links <= max {max_links}. Selecting all.")
         return [c['url'] for c in candidates]
 
    
-    candidate_sample = candidates[:20]
+    candidate_sample = candidates[:50]
     llm = _get_classifier_llm()
 
     selected_urls: list[str] = []
@@ -249,7 +231,7 @@ async def select_relevant_links_with_llm(
                 f"3. Operating hours, location, and contact information\n"
                 f"4. Staff members, practitioners, or specialists\n"
                 f"5. Booking policies and guidelines\n\n"
-                f"Select AT LEAST {min_links} links (up to {max_links} links).\n"
+                f"Select up to {max_links} most relevant links.\n"
                 f"Only select URLs from this candidate list:\n{json.dumps(formatted_links, indent=2)}\n"
             )
 
@@ -276,12 +258,8 @@ async def select_relevant_links_with_llm(
             print(f"[Crawl Link Selector] LLM selection failed ({e}). Falling back to heuristic scoring.", flush=True)
 
   
-    if len(candidates) >= min_links and len(selected_urls) < min_links:
-        for cand in candidates:
-            if cand["url"] not in selected_urls:
-                selected_urls.append(cand["url"])
-                if len(selected_urls) >= min_links:
-                    break
+    if not selected_urls:
+        selected_urls = [cand["url"] for cand in candidates[:max_links]]
 
   
     final_urls = selected_urls[:max_links]
@@ -373,11 +351,10 @@ async def crawl_site_knowledge(target_url: str, tenant_id: str = "default") -> d
             urls_to_crawl = await select_relevant_links_with_llm(
                 target_url,
                 candidate_links,
-                min_links=DEFAULT_MIN_LINKS,
                 max_links=DEFAULT_MAX_LINKS
             )
 
-        print(f"[Crawl] Scanning {len(urls_to_crawl)} targeted pages (bounded at least 5 links if available).")
+        print(f"[Crawl] Scanning {len(urls_to_crawl)} targeted pages (max {DEFAULT_MAX_LINKS} links).")
 
         async def crawl_single_page(page_url: str):
             async with semaphore:

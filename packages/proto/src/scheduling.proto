@@ -360,6 +360,7 @@ message CancelBookingRequest {
   string agent_id = 3;
   optional string reason = 4;
   optional string cancelled_by = 5;
+  optional string expected_customer_phone = 6;
 }
 
 message RescheduleBookingRequest {
@@ -374,6 +375,7 @@ message RescheduleBookingRequest {
   optional string notes = 9;
   optional string hold_token = 10;
   optional bool override_hold = 11;
+  optional string expected_customer_phone = 12;
 }
 
 message UpdateBookingStatusRequest {

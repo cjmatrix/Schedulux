@@ -334,6 +334,7 @@ export interface CancelBookingRequest {
   agent_id: string;
   reason?: string | undefined;
   cancelled_by?: string | undefined;
+  expected_customer_phone?: string | undefined;
 }
 
 export interface RescheduleBookingRequest {
@@ -348,6 +349,7 @@ export interface RescheduleBookingRequest {
   notes?: string | undefined;
   hold_token?: string | undefined;
   override_hold?: boolean | undefined;
+  expected_customer_phone?: string | undefined;
 }
 
 export interface UpdateBookingStatusRequest {

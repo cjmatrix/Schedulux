@@ -564,6 +564,7 @@ async def cancel_booking(
     booking_id: str,
     reason: str | None = None,
     cancelled_by: str = "customer_agent",
+    expected_customer_phone: str | None = None,
 ) -> dict[str, Any]:
     """Execute booking cancellation in scheduling-inventory service."""
     req = scheduling_pb2.CancelBookingRequest(
@@ -572,6 +573,9 @@ async def cancel_booking(
         booking_id=booking_id.strip(),
         reason=reason.strip() if reason else None,
         cancelled_by=cancelled_by,
+        expected_customer_phone=(
+            expected_customer_phone.strip() if expected_customer_phone else None
+        ),
     )
 
     resp = await _execute_scheduling_rpc(
@@ -610,6 +614,7 @@ async def reschedule_booking(
     rescheduled_by: str = "customer_agent",
     hold_token: str | None = None,
     override_hold: bool = False,
+    expected_customer_phone: str | None = None,
 ) -> dict[str, Any]:
     """Execute booking rescheduling in scheduling-inventory service."""
     req = scheduling_pb2.RescheduleBookingRequest(
@@ -624,6 +629,9 @@ async def reschedule_booking(
         rescheduled_by=rescheduled_by,
         hold_token=hold_token or None,
         override_hold=bool(override_hold),
+        expected_customer_phone=(
+            expected_customer_phone.strip() if expected_customer_phone else None
+        ),
     )
 
     resp = await _execute_scheduling_rpc(

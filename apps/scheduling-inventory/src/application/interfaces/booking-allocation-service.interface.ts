@@ -47,6 +47,22 @@ export interface IBookingAllocationService {
     agentId?: string,
   ): Promise<BookingEntity>;
 
+
+  assertCustomerOwnership(
+    booking: BookingEntity,
+    actor: string,
+    expectedCustomerPhone?: string,
+  ): void;
+
+  /**
+   * Verifies that customer-initiated mutations only modify bookings owned by the verified phone.
+   */
+  assertCustomerOwnership(
+    booking: BookingEntity,
+    actor: string,
+    expectedCustomerPhone?: string,
+  ): void;
+
   calculateBookingInterval(
     service: ServiceEntity,
     startTimeInput: string | Date,

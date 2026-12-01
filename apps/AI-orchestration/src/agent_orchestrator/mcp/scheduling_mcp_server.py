@@ -11,6 +11,7 @@ from mcp.server.fastmcp import FastMCP
 from agent_orchestrator.clients.redis_client import (
     acquire_slot_holds,
     get_active_hold_for_session,
+    get_session_auth,
     is_session_verified,
     release_session_hold,
     set_session_auth,
@@ -820,6 +821,67 @@ async def book_appointment(
     )
 
 
+async def _ensure_verified_session_for_mutation(
+    *,
+    action_name: str,
+    action_label: str,
+    noun_label: str,
+    tenant_id: str,
+    agent_id: str,
+    session_id: str | None,
+    customer_phone: str | None,
+    otp_code: str | None,
+    otp_followup_hint: str,
+) -> tuple[str | None, str | None]:
+    """Validate OTP (if given) and resolve the authoritative Redis-verified phone for mutations.
+
+    Returns (verified_phone, None) when authorized, or (None, json_error_payload) otherwise.
+    """
+    if otp_code and otp_code.strip():
+        if not customer_phone or not customer_phone.strip():
+            msg = f"Customer phone number is required along with OTP code to verify {noun_label}."
+            return None, json.dumps({"status": "failed", "error": msg, "message": msg})
+        success, err_msg = await _verify_and_authenticate_session(
+            phone=customer_phone,
+            otp_code=otp_code,
+            session_id=session_id,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            action_name=action_name,
+        )
+        if not success:
+            return None, json.dumps({"status": "failed", "error": err_msg, "message": err_msg})
+
+    is_verified = await _check_session_verified(session_id, customer_phone)
+    if not is_verified:
+        if customer_phone:
+            return None, json.dumps(
+                {
+                    "status": "requires_verification",
+                    "phone": customer_phone,
+                    "message": (
+                        f"For security, {noun_label} strictly requires phone verification for {customer_phone}. "
+                        "Inform the customer that a 6-digit verification code is being sent to their phone, "
+                        f"{otp_followup_hint}"
+                    ),
+                }
+            )
+        return None, json.dumps(
+            {
+                "status": "requires_verification",
+                "message": f"{action_label} strictly requires phone verification. Please provide your phone number so we can text you a 6-digit verification code.",
+            }
+        )
+
+    session_auth = await get_session_auth(session_id) if session_id else None
+    verified_phone = str(session_auth.get("phone") or "").strip() if session_auth else ""
+    if not verified_phone:
+        msg = "Verified session phone could not be resolved. Please re-verify your phone number."
+        return None, json.dumps({"status": "failed", "error": msg, "message": msg})
+
+    return verified_phone, None
+
+
 @mcp.tool()
 async def cancel_appointment(
     tenant_id: str,
@@ -856,52 +918,20 @@ async def cancel_appointment(
         bool(otp_code),
     )
 
-    if otp_code and otp_code.strip():
-        if not customer_phone or not customer_phone.strip():
-            return json.dumps(
-                {
-                    "status": "failed",
-                    "error": "Customer phone number is required along with OTP code to verify cancellation.",
-                    "message": "Customer phone number is required along with OTP code to verify cancellation.",
-                }
-            )
-        success, err_msg = await _verify_and_authenticate_session(
-            phone=customer_phone,
-            otp_code=otp_code,
-            session_id=session_id,
-            tenant_id=tenant_id,
-            agent_id=agent_id,
-            action_name="cancel_appointment",
-        )
-        if not success:
-            return json.dumps(
-                {
-                    "status": "failed",
-                    "error": err_msg,
-                    "message": err_msg,
-                }
-            )
-
-    is_verified = await _check_session_verified(session_id, customer_phone)
-
-    if not is_verified:
-        if customer_phone:
-            return json.dumps(
-                {
-                    "status": "requires_verification",
-                    "phone": customer_phone,
-                    "message": (
-                        f"For security, cancellation strictly requires phone verification for {customer_phone}. "
-                        "Inform the customer that a 6-digit verification code is being sent to their phone, "
-                        "and call send_booking_otp."
-                    ),
-                }
-            )
-        return json.dumps(
-            {
-                "status": "requires_verification",
-                "message": "Cancellation strictly requires phone verification. Please provide your phone number so we can text you a 6-digit verification code.",
-            }
+    verified_phone, err_payload = await _ensure_verified_session_for_mutation(
+        action_name="cancel_appointment",
+        action_label="Cancellation",
+        noun_label="cancellation",
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        session_id=session_id,
+        customer_phone=customer_phone,
+        otp_code=otp_code,
+        otp_followup_hint="and call send_booking_otp.",
+    )
+    if err_payload or not verified_phone:
+        return err_payload or json.dumps(
+            {"status": "failed", "error": "Phone verification required."}
         )
 
     result = await cancel_booking(
@@ -909,6 +939,7 @@ async def cancel_appointment(
         agent_id=agent_id,
         booking_id=booking_id,
         reason=reason,
+        expected_customer_phone=verified_phone,
     )
     if not result.get("success"):
         return json.dumps(
@@ -975,53 +1006,22 @@ async def reschedule_appointment(
         bool(otp_code),
     )
 
-    if otp_code and otp_code.strip():
-        if not customer_phone or not customer_phone.strip():
-            return json.dumps(
-                {
-                    "status": "failed",
-                    "error": "Customer phone number is required along with OTP code to verify rescheduling.",
-                    "message": "Customer phone number is required along with OTP code to verify rescheduling.",
-                }
-            )
-        success, err_msg = await _verify_and_authenticate_session(
-            phone=customer_phone,
-            otp_code=otp_code,
-            session_id=session_id,
-            tenant_id=tenant_id,
-            agent_id=agent_id,
-            action_name="reschedule_appointment",
+    verified_phone, err_payload = await _ensure_verified_session_for_mutation(
+        action_name="reschedule_appointment",
+        action_label="Rescheduling",
+        noun_label="rescheduling",
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        session_id=session_id,
+        customer_phone=customer_phone,
+        otp_code=otp_code,
+        otp_followup_hint="and call send_booking_otp followed by verify_booking_otp.",
+    )
+    if err_payload or not verified_phone:
+        return err_payload or json.dumps(
+            {"status": "failed", "error": "Phone verification required."}
         )
-        if not success:
-            return json.dumps(
-                {
-                    "status": "failed",
-                    "error": err_msg,
-                    "message": err_msg,
-                }
-            )
 
-    is_verified = await _check_session_verified(session_id, customer_phone)
-
-    if not is_verified:
-        if customer_phone:
-            return json.dumps(
-                {
-                    "status": "requires_verification",
-                    "phone": customer_phone,
-                    "message": (
-                        f"For security, rescheduling strictly requires phone verification for {customer_phone}. "
-                        "Inform the customer that a 6-digit verification code is being sent to their phone, "
-                        "and call send_booking_otp followed by verify_booking_otp."
-                    ),
-                }
-            )
-        return json.dumps(
-            {
-                "status": "requires_verification",
-                "message": "Rescheduling strictly requires phone verification. Please provide your phone number so we can text you a 6-digit verification code.",
-            }
-        )
     biz_ctx = await _resolve_business_context(tenant_id, agent_id)
     tz_str = (biz_ctx.get("timezone") if biz_ctx else None) or "UTC"
 
@@ -1042,6 +1042,7 @@ async def reschedule_appointment(
         resource_id=resource_id,
         notes=notes,
         hold_token=active_hold_token,
+        expected_customer_phone=verified_phone,
     )
     if not result.get("success"):
         return json.dumps(

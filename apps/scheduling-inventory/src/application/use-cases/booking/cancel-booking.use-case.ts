@@ -54,6 +54,12 @@ export class CancelBookingUseCase implements ICancelBookingUseCase {
       this._tenantScheduleRepository.findByTenantAndAgent(tenantId, agentId),
     ]);
 
+    this._bookingAllocationService.assertCustomerOwnership(
+      booking,
+      cancelledBy,
+      dto.expected_customer_phone,
+    );
+
     const cancellationWindowHours =
       tenantSchedule?.scheduling_engine?.cancellation_window_hours ?? 24;
     const isPrivileged =

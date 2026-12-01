@@ -66,6 +66,13 @@ export class RescheduleBookingUseCase implements IRescheduleBookingUseCase {
       this._tenantScheduleRepository.findByTenantAndAgent(tenantId, agentId),
     ]);
 
+    const rescheduledBy = dto.rescheduled_by?.trim() || 'system';
+    this._bookingAllocationService.assertCustomerOwnership(
+      booking,
+      rescheduledBy,
+      dto.expected_customer_phone,
+    );
+
     if (booking.status === 'cancelled') {
       throw new BadRequestException('Cannot reschedule a cancelled booking');
     }
@@ -75,7 +82,6 @@ export class RescheduleBookingUseCase implements IRescheduleBookingUseCase {
 
     const cancellationWindowHours =
       tenantSchedule?.scheduling_engine?.cancellation_window_hours ?? 24;
-    const rescheduledBy = dto.rescheduled_by?.trim() || 'system';
     const isPrivileged =
       rescheduledBy === 'admin' || rescheduledBy === 'system' || rescheduledBy === 'owner';
 

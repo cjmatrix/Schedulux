@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -50,6 +51,45 @@ export class BookingAllocationService implements IBookingAllocationService {
     }
 
     return booking;
+  }
+
+
+  assertCustomerOwnership(
+    booking: BookingEntity,
+    actor: string,
+    expectedCustomerPhone?: string,
+  ): void {
+    const expected = expectedCustomerPhone?.trim() || '';
+    const isCustomerAgent = actor.trim() === 'customer_agent';
+
+    if (!isCustomerAgent && !expected) {
+      return;
+    }
+
+    if (!expected) {
+      throw new ForbiddenException(
+        'Verified customer phone number is required to modify this booking.',
+      );
+    }
+
+    const bookingPhone = booking.customerSnapshot.phone?.trim() || '';
+    if (!this._phonesMatch(bookingPhone, expected)) {
+      throw new ForbiddenException(
+        `Booking "${booking.bookingReference}" was not found or does not belong to your verified phone number.`,
+      );
+    }
+  }
+
+  private _phonesMatch(bookingPhone: string, expectedPhone: string): boolean {
+    const bookingDigits = bookingPhone.replace(/\D/g, '');
+    const expectedDigits = expectedPhone.replace(/\D/g, '');
+    if (!bookingDigits || !expectedDigits) {
+      return false;
+    }
+    if (bookingDigits.length >= 10 && expectedDigits.length >= 10) {
+      return bookingDigits.slice(-10) === expectedDigits.slice(-10);
+    }
+    return bookingDigits === expectedDigits;
   }
 
   calculateBookingInterval(

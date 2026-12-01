@@ -29,4 +29,9 @@ export interface ICacheRepository {
     startTime: string,
     holdToken?: string,
   ): Promise<number>;
+
+  acquireLocks(keys: string[], token: string, ttlMs: number): Promise<boolean>;
+
+  releaseLocks(keys: string[], token: string): Promise<number>;
+
 }

@@ -2,13 +2,37 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import type { ActiveHoldInfo, ICacheRepository, SetOptions } from './cache-repository.interface.js';
 
+const ACQUIRE_LOCKS_LUA = `
+for i = 1, #KEYS do
+  if redis.call('EXISTS', KEYS[i]) == 1 then
+    return 0
+  end
+end
+for i = 1, #KEYS do
+  redis.call('SET', KEYS[i], ARGV[1], 'PX', ARGV[2])
+end
+return 1
+`;
+
+const RELEASE_LOCKS_LUA = `
+local deleted = 0
+for i = 1, #KEYS do
+  if redis.call('GET', KEYS[i]) == ARGV[1] then
+    redis.call('DEL', KEYS[i])
+    deleted = deleted + 1
+  end
+end
+return deleted
+`;
+
 @Injectable()
 export class CacheRepository implements ICacheRepository {
   private readonly _logger = new Logger(CacheRepository.name);
 
-  constructor(@Inject('REDIS_CLIENT') private readonly _redisClient: Redis) {}
+  constructor(@Inject('REDIS_CLIENT') private readonly _redisClient: Redis | null) {}
 
   async get(key: string): Promise<string | null> {
+    if (!this._redisClient) return null;
     try {
       return await this._redisClient.get(key);
     } catch (err: unknown) {
@@ -18,7 +42,8 @@ export class CacheRepository implements ICacheRepository {
   }
 
   async mget(keys: string[]): Promise<(string | null)[]> {
-    if (!keys || keys.length === 0) return [];
+    if (!this._redisClient || !keys || keys.length === 0)
+      return new Array(keys?.length ?? 0).fill(null);
     try {
       return await this._redisClient.mget(keys);
     } catch (err: unknown) {
@@ -28,6 +53,7 @@ export class CacheRepository implements ICacheRepository {
   }
 
   async set(key: string, value: string, options?: SetOptions): Promise<void> {
+    if (!this._redisClient) return;
     try {
       if (options?.EX) {
         await this._redisClient.set(key, value, 'EX', options.EX);
@@ -44,6 +70,7 @@ export class CacheRepository implements ICacheRepository {
   }
 
   async delete(key: string): Promise<boolean> {
+    if (!this._redisClient) return false;
     try {
       const result = await this._redisClient.unlink(key);
       return result > 0;
@@ -54,7 +81,7 @@ export class CacheRepository implements ICacheRepository {
   }
 
   async deleteMany(keys: string[]): Promise<number> {
-    if (!keys || keys.length === 0) return 0;
+    if (!this._redisClient || !keys || keys.length === 0) return 0;
     try {
       return await this._redisClient.unlink(...keys);
     } catch (err: unknown) {
@@ -64,6 +91,7 @@ export class CacheRepository implements ICacheRepository {
   }
 
   async ttl(key: string): Promise<number> {
+    if (!this._redisClient) return -1;
     try {
       return await this._redisClient.ttl(key);
     } catch (err: unknown) {
@@ -73,6 +101,7 @@ export class CacheRepository implements ICacheRepository {
   }
 
   async exists(key: string): Promise<boolean> {
+    if (!this._redisClient) return false;
     try {
       const result = await this._redisClient.exists(key);
       return result > 0;
@@ -83,9 +112,11 @@ export class CacheRepository implements ICacheRepository {
   }
 
   async scanKeys(pattern: string): Promise<string[]> {
+    if (!this._redisClient) return [];
+    const redis = this._redisClient;
     try {
       return await new Promise<string[]>((resolve, reject) => {
-        const stream = this._redisClient.scanStream({
+        const stream = redis.scanStream({
           match: pattern,
           count: 100,
         });
@@ -105,6 +136,7 @@ export class CacheRepository implements ICacheRepository {
   }
 
   async getActiveHolds(tenantId: string, agentId: string): Promise<ActiveHoldInfo[]> {
+    if (!this._redisClient) return [];
     try {
       const pattern = `sched:hold:${tenantId}:${agentId}:*`;
       const keys = await this.scanKeys(pattern);
@@ -118,7 +150,6 @@ export class CacheRepository implements ICacheRepository {
         const holdToken = values[i];
         if (!holdToken) continue;
 
-       
         const parts = key.split(':');
         if (parts.length >= 6) {
           const resourceId = parts[4];
@@ -172,6 +203,36 @@ export class CacheRepository implements ICacheRepository {
       return 0;
     } catch (err: unknown) {
       this._logger.error(`Failed to release slot holds for tenant ${tenantId}: ${err}`);
+      return 0;
+    }
+  }
+
+  async acquireLocks(keys: string[], token: string, ttlMs: number): Promise<boolean> {
+    if (!keys.length || !this._redisClient) return true;
+
+    try {
+      const res = await this._redisClient.eval(
+        ACQUIRE_LOCKS_LUA,
+        keys.length,
+        ...keys,
+        token,
+        String(ttlMs),
+      );
+      return Number(res) === 1;
+    } catch (err: unknown) {
+      this._logger.error(`Redis acquireLocks error for ${keys.join(', ')} (failing open): ${err}`);
+      return true;
+    }
+  }
+
+  async releaseLocks(keys: string[], token: string): Promise<number> {
+    if (!keys.length || !this._redisClient) return 0;
+
+    try {
+      const res = await this._redisClient.eval(RELEASE_LOCKS_LUA, keys.length, ...keys, token);
+      return Number(res || 0);
+    } catch (err: unknown) {
+      this._logger.error(`Redis releaseLocks error for ${keys.join(', ')}: ${err}`);
       return 0;
     }
   }

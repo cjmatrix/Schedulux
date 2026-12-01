@@ -136,59 +136,74 @@ export class RescheduleBookingUseCase implements IRescheduleBookingUseCase {
         ? [dto.resource_id]
         : booking.resourceIds;
 
-    const allocation = await this._bookingAllocationService.allocateResourcesForSlot({
-      tenantId,
-      agentId,
-      service,
-      effectiveStartTime: interval.effectiveStartTime,
-      effectiveEndTime: interval.effectiveEndTime,
-      explicitResourceIds,
-      excludeBookingId: booking.id,
-      resourceRepository: this._resourceRepository,
-      bookingRepository: this._bookingRepository,
-      cacheRepository: this._cacheRepo,
-      holdToken: dto.hold_token,
-      overrideHold: Boolean(dto.override_hold),
-      timezone: tenantSchedule?.timezone || 'UTC',
-      tenantOperatingHours: tenantSchedule?.operating_hours as unknown as Record<
-        string,
-        Array<{ start: string; end: string }>
-      >,
-      blackoutDates: tenantSchedule?.blackout_dates,
-    });
+    const { updatedBooking, outboxDoc, allocatedResourceIds } =
+      await this._bookingAllocationService.withResourceLocks(
+        tenantId,
+        service,
+        explicitResourceIds,
+        this._cacheRepo,
+        async () => {
+          const allocation = await this._bookingAllocationService.allocateResourcesForSlot({
+            tenantId,
+            agentId,
+            service,
+            effectiveStartTime: interval.effectiveStartTime,
+            effectiveEndTime: interval.effectiveEndTime,
+            explicitResourceIds,
+            excludeBookingId: booking.id,
+            resourceRepository: this._resourceRepository,
+            bookingRepository: this._bookingRepository,
+            cacheRepository: this._cacheRepo,
+            holdToken: dto.hold_token,
+            overrideHold: Boolean(dto.override_hold),
+            timezone: tenantSchedule?.timezone || 'UTC',
+            tenantOperatingHours: tenantSchedule?.operating_hours as unknown as Record<
+              string,
+              Array<{ start: string; end: string }>
+            >,
+            blackoutDates: tenantSchedule?.blackout_dates,
+          });
 
-    const previousStartTime = booking.startTime;
-    const previousEndTime = booking.endTime;
+          const previousStartTime = booking.startTime;
+          const previousEndTime = booking.endTime;
 
-    try {
-      booking.reschedule({
-        startTime: interval.startTime,
-        endTime: interval.endTime,
-        effectiveEndTime: interval.effectiveEndTime,
-        durationMinutes: interval.durationMinutes,
-        resourceIds: allocation.allocatedResourceIds,
-        assignedAssetIds: allocation.assignedAssetIds,
-        notes: dto.notes?.trim() || undefined,
-      });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new BadRequestException(msg);
-    }
+          try {
+            booking.reschedule({
+              startTime: interval.startTime,
+              endTime: interval.endTime,
+              effectiveEndTime: interval.effectiveEndTime,
+              durationMinutes: interval.durationMinutes,
+              resourceIds: allocation.allocatedResourceIds,
+              assignedAssetIds: allocation.assignedAssetIds,
+              notes: dto.notes?.trim() || undefined,
+            });
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            throw new BadRequestException(msg);
+          }
 
-    const { updatedBooking, outboxDoc } = await this._unitOfWork.withTransaction(async () => {
-      const updated = await this._bookingRepository.update(booking);
-      if (!updated) {
-        throw new BadRequestException('Failed to update rescheduled booking in database');
-      }
+          const txResult = await this._unitOfWork.withTransaction(async () => {
+            const updated = await this._bookingRepository.update(booking);
+            if (!updated) {
+              throw new BadRequestException('Failed to update rescheduled booking in database');
+            }
 
-      const outbox = await this._eventsProducer.createBookingRescheduledOutboxEvent(
-        updated,
-        previousStartTime,
-        previousEndTime,
+            const outbox = await this._eventsProducer.createBookingRescheduledOutboxEvent(
+              updated,
+              previousStartTime,
+              previousEndTime,
+            );
+
+            return { updatedBooking: updated, outboxDoc: outbox };
+          });
+
+          return {
+            updatedBooking: txResult.updatedBooking,
+            outboxDoc: txResult.outboxDoc,
+            allocatedResourceIds: allocation.allocatedResourceIds,
+          };
+        },
       );
-
-      return { updatedBooking: updated, outboxDoc: outbox };
-    });
 
     this._eventsProducer.publishOutboxEvent(outboxDoc).catch((err: unknown) => {
       this._logger.error(
@@ -196,12 +211,11 @@ export class RescheduleBookingUseCase implements IRescheduleBookingUseCase {
       );
     });
 
-   
     void this._cacheRepo
       .releaseSlotHolds(
         tenantId,
         agentId,
-        allocation.allocatedResourceIds,
+        allocatedResourceIds,
         interval.startTime.toISOString(),
         dto.hold_token,
       )

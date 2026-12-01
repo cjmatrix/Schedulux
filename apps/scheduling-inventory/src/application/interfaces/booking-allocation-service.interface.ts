@@ -54,14 +54,21 @@ export interface IBookingAllocationService {
     expectedCustomerPhone?: string,
   ): void;
 
-  /**
-   * Verifies that customer-initiated mutations only modify bookings owned by the verified phone.
-   */
+  
   assertCustomerOwnership(
     booking: BookingEntity,
     actor: string,
     expectedCustomerPhone?: string,
   ): void;
+
+  
+  withResourceLocks<T>(
+    tenantId: string,
+    service: ServiceEntity,
+    explicitResourceIds: string[],
+    cacheRepository: ICacheRepository,
+    work: () => Promise<T>,
+  ): Promise<T>;
 
   calculateBookingInterval(
     service: ServiceEntity,

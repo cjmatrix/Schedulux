@@ -111,105 +111,122 @@ export class CreateBookingUseCase implements ICreateBookingUseCase {
       );
     }
 
-    const [allocation, existingCustomerByEmail] = await Promise.all([
-      this._bookingAllocationService.allocateResourcesForSlot({
-        tenantId,
-        agentId,
-        service,
-        effectiveStartTime: interval.effectiveStartTime,
-        effectiveEndTime: interval.effectiveEndTime,
-        explicitResourceIds: dto.resource_ids?.length
-          ? dto.resource_ids
-          : dto.resource_id
-            ? [dto.resource_id]
-            : [],
-        resourceRepository: this._resourceRepository,
-        bookingRepository: this._bookingRepository,
-        cacheRepository: this._cacheRepo,
-        holdToken: dto.hold_token,
-        overrideHold: Boolean(dto.override_hold),
-        timezone: tenantSchedule?.timezone || 'UTC',
-        tenantOperatingHours: tenantSchedule?.operating_hours as unknown as Record<
-          string,
-          Array<{ start: string; end: string }>
-        >,
-        blackoutDates: tenantSchedule?.blackout_dates,
-      }),
+    const explicitResourceIds = dto.resource_ids?.length
+      ? dto.resource_ids
+      : dto.resource_id
+        ? [dto.resource_id]
+        : [];
+
+    const existingCustomerByEmail =
       !existingCustomerByPhone && customerEmail
-        ? this._customerRepository.findByEmail(tenantId, customerEmail, agentId)
-        : Promise.resolve(null),
-    ]);
+        ? await this._customerRepository.findByEmail(tenantId, customerEmail, agentId)
+        : null;
 
-    const { allocatedResourceIds, assignedAssetIds } = allocation;
-    const { startTime, endTime, effectiveEndTime, bufferMinutes, durationMinutes, bookingMode } =
-      interval;
-
-    const source: BookingSource = (dto.source as BookingSource) || 'manual';
-
-    let customer = existingCustomerByPhone || existingCustomerByEmail;
-    const isExistingCustomer = Boolean(customer);
-
-    if (customer) {
-      customer.updateDetails({
-        name: customerName,
-        email: customerEmail || customer.email,
-        notes: dto.notes?.trim() || customer.notes,
-      });
-      customer.incrementBookings();
-    } else {
-      customer = new CustomerEntity({
-        id: generateSemanticId('cus', customerName),
+    const { createdBooking, outboxDoc, allocatedResourceIds } =
+      await this._bookingAllocationService.withResourceLocks(
         tenantId,
-        agentId: agentId || '',
-        name: customerName,
-        phone: customerPhone,
-        email: customerEmail,
-        notes: dto.notes?.trim() || '',
-        isGuest: true,
-        totalBookings: 1,
-      });
-    }
+        service,
+        explicitResourceIds,
+        this._cacheRepo,
+        async () => {
+          const allocation = await this._bookingAllocationService.allocateResourcesForSlot({
+            tenantId,
+            agentId,
+            service,
+            effectiveStartTime: interval.effectiveStartTime,
+            effectiveEndTime: interval.effectiveEndTime,
+            explicitResourceIds,
+            resourceRepository: this._resourceRepository,
+            bookingRepository: this._bookingRepository,
+            cacheRepository: this._cacheRepo,
+            holdToken: dto.hold_token,
+            overrideHold: Boolean(dto.override_hold),
+            timezone: tenantSchedule?.timezone || 'UTC',
+            tenantOperatingHours: tenantSchedule?.operating_hours as unknown as Record<
+              string,
+              Array<{ start: string; end: string }>
+            >,
+            blackoutDates: tenantSchedule?.blackout_dates,
+          });
 
-    const booking = new BookingEntity({
-      id: generateSemanticId('bk', service.name),
-      bookingReference: generateBookingReference(),
-      tenantId,
-      agentId: agentId || '',
-      serviceId: service.id,
-      resourceId: allocatedResourceIds[0] || null,
-      resourceIds: allocatedResourceIds,
-      assignedAssetIds,
-      customerId: customer.id,
-      customerSnapshot: {
-        name: customer.name,
-        phone: customer.phone,
-        email: customer.email,
-      },
-      bookingMode,
-      startTime,
-      endTime,
-      effectiveEndTime,
-      bufferMinutes,
-      durationMinutes,
-      source,
-      status: 'confirmed',
-      price: service.price,
-      notes: dto.notes?.trim() || '',
-      createdBy: dto.created_by?.trim() || '',
-    });
+          const { allocatedResourceIds: bookedResourceIds, assignedAssetIds } = allocation;
+          const { startTime, endTime, effectiveEndTime, bufferMinutes, durationMinutes, bookingMode } =
+            interval;
 
-    const { createdBooking, outboxDoc } = await this._unitOfWork.withTransaction(async () => {
-      if (isExistingCustomer) {
-        await this._customerRepository.update(customer);
-      } else {
-        await this._customerRepository.create(customer);
-      }
+          const source: BookingSource = (dto.source as BookingSource) || 'manual';
 
-      const createdEntity = await this._bookingRepository.create(booking);
-      const outbox = await this._eventsProducer.createBookingCreatedOutboxEvent(createdEntity);
+          let customer = existingCustomerByPhone || existingCustomerByEmail;
+          const isExistingCustomer = Boolean(customer);
 
-      return { createdBooking: createdEntity, outboxDoc: outbox };
-    });
+          if (customer) {
+            customer.updateDetails({
+              name: customerName,
+              email: customerEmail || customer.email,
+              notes: dto.notes?.trim() || customer.notes,
+            });
+            customer.incrementBookings();
+          } else {
+            customer = new CustomerEntity({
+              id: generateSemanticId('cus', customerName),
+              tenantId,
+              agentId: agentId || '',
+              name: customerName,
+              phone: customerPhone,
+              email: customerEmail,
+              notes: dto.notes?.trim() || '',
+              isGuest: true,
+              totalBookings: 1,
+            });
+          }
+
+          const booking = new BookingEntity({
+            id: generateSemanticId('bk', service.name),
+            bookingReference: generateBookingReference(),
+            tenantId,
+            agentId: agentId || '',
+            serviceId: service.id,
+            resourceId: bookedResourceIds[0] || null,
+            resourceIds: bookedResourceIds,
+            assignedAssetIds,
+            customerId: customer.id,
+            customerSnapshot: {
+              name: customer.name,
+              phone: customer.phone,
+              email: customer.email,
+            },
+            bookingMode,
+            startTime,
+            endTime,
+            effectiveEndTime,
+            bufferMinutes,
+            durationMinutes,
+            source,
+            status: 'confirmed',
+            price: service.price,
+            notes: dto.notes?.trim() || '',
+            createdBy: dto.created_by?.trim() || '',
+          });
+
+          const txResult = await this._unitOfWork.withTransaction(async () => {
+            if (isExistingCustomer) {
+              await this._customerRepository.update(customer);
+            } else {
+              await this._customerRepository.create(customer);
+            }
+
+            const createdEntity = await this._bookingRepository.create(booking);
+            const outbox = await this._eventsProducer.createBookingCreatedOutboxEvent(createdEntity);
+
+            return { createdBooking: createdEntity, outboxDoc: outbox };
+          });
+
+          return {
+            createdBooking: txResult.createdBooking,
+            outboxDoc: txResult.outboxDoc,
+            allocatedResourceIds: bookedResourceIds,
+          };
+        },
+      );
 
     this._eventsProducer.publishOutboxEvent(outboxDoc).catch((err: unknown) => {
       this._logger.error(

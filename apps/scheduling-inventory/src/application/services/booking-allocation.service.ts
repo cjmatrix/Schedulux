@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -10,6 +11,7 @@ import { ResourceEntity } from '../../domain/entities/resource.entity.js';
 import { ServiceEntity } from '../../domain/entities/service.entity.js';
 import { IBookingRepository } from '../../domain/repositories/booking.repository.interface.js';
 import { IResourceRepository } from '../../domain/repositories/resource.repository.interface.js';
+import type { ICacheRepository } from '../../infrastructure/cache/cache-repository.interface.js';
 import {
   AllocateResourcesParams,
   AllocateResourcesResult,
@@ -90,6 +92,76 @@ export class BookingAllocationService implements IBookingAllocationService {
       return bookingDigits.slice(-10) === expectedDigits.slice(-10);
     }
     return bookingDigits === expectedDigits;
+  }
+
+  async withResourceLocks<T>(
+    tenantId: string,
+    service: ServiceEntity,
+    explicitResourceIds: string[],
+    cacheRepository: ICacheRepository,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const lockKeys = this._resolveLockKeys(tenantId, service, explicitResourceIds);
+    const lockToken = randomUUID();
+    const lockTtlMs = 8000;
+    const deadlineMs = Date.now() + 2000;
+
+    let acquired = false;
+    while (true) {
+      acquired = await cacheRepository.acquireLocks(lockKeys, lockToken, lockTtlMs);
+      if (acquired) {
+        break;
+      }
+      if (Date.now() >= deadlineMs) {
+        throw new ConflictException(
+          'This resource is currently being booked or modified by another request. Please try again.',
+        );
+      }
+      const jitterMs = 40 + Math.floor(Math.random() * 45);
+      await new Promise((resolve) => setTimeout(resolve, jitterMs));
+    }
+
+    try {
+      return await work();
+    } finally {
+      await cacheRepository.releaseLocks(lockKeys, lockToken);
+    }
+  }
+
+
+  private _resolveLockKeys(
+    tenantId: string,
+    service: ServiceEntity,
+    explicitResourceIds: string[],
+  ): string[] {
+    const sanitizedExplicit = Array.from(
+      new Set(explicitResourceIds.map((id) => id?.trim()).filter((id): id is string => Boolean(id))),
+    );
+    const lockTargetIds = new Set<string>(sanitizedExplicit);
+
+    for (const req of service.getEffectiveResourceRequirements()) {
+      const requiredCount = Math.max(1, req.count || 1);
+      const eligiblePool = req.eligibleResourceIds || [];
+      const matchingExplicitCount = sanitizedExplicit.filter((id) =>
+        eligiblePool.includes(id),
+      ).length;
+
+      
+      if (matchingExplicitCount < requiredCount) {
+        for (const id of eligiblePool) {
+          const trimmed = id?.trim();
+          if (trimmed) lockTargetIds.add(trimmed);
+        }
+      }
+    }
+
+    if (lockTargetIds.size === 0) {
+      lockTargetIds.add(`service:${service.id}`);
+    }
+
+    return Array.from(lockTargetIds)
+      .sort()
+      .map((id) => `sched:lock:{${tenantId}}:${id}`);
   }
 
   calculateBookingInterval(

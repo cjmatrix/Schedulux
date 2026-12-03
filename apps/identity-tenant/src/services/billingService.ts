@@ -102,8 +102,7 @@ export class BillingService implements IBillingService {
     return { amount, currency };
   }
 
-  private _resolveTier(eventData: PaddleEventData): TenantTier {
-   
+  private _resolveTier(eventData: PaddleEventData): TenantTier | null {
     const firstItem = eventData.items?.[0];
     const priceId = firstItem?.price?.id;
     const productId = firstItem?.price?.product_id;
@@ -137,7 +136,10 @@ export class BillingService implements IBillingService {
       return 'enterprise';
     }
 
-    return 'pro';
+    this._logger.error(
+      `Unrecognized Paddle price/product ID in webhook item (priceId=${priceId || 'none'}, productId=${productId || 'none'})`,
+    );
+    return null;
   }
 
   private async _callPaddleApi<T>(
@@ -252,6 +254,20 @@ export class BillingService implements IBillingService {
     const { event_type, event_id, data_json } = request;
     this._logger.log(`Processing Paddle webhook event: ${event_type} (${event_id})`);
 
+    if (this._billingLedgerRepo && event_id) {
+      const existingEvent = await this._billingLedgerRepo.findByEventId(event_id);
+      if (existingEvent) {
+        this._logger.warn(
+          `Ignoring duplicate/replayed Paddle webhook event ${event_id} (${event_type})`,
+        );
+        return {
+          success: true,
+          message: `Event ${event_id} already processed`,
+          event_type,
+        };
+      }
+    }
+
     let data: PaddleEventData = {};
     try {
       data = JSON.parse(data_json || '{}');
@@ -286,6 +302,13 @@ export class BillingService implements IBillingService {
       case 'subscription.created':
       case 'subscription.activated': {
         const tier = this._resolveTier(data);
+        if (!tier) {
+          return {
+            success: false,
+            message: 'Unrecognized Paddle price or product ID',
+            event_type,
+          };
+        }
         const { amount, currency } = this._extractAmountAndCurrency(data);
         const previousSubId = tenant.paddle_subscription_id;
         const hadOtherActiveSub = Boolean(
@@ -351,7 +374,15 @@ export class BillingService implements IBillingService {
 
         const isCanceled = status === 'canceled';
         const isCancelScheduled = !isCanceled && data.scheduled_change?.action === 'cancel';
-        const effectiveTier = isCanceled ? 'starter' : this._resolveTier(data);
+        const resolvedTier = isCanceled ? 'starter' : this._resolveTier(data);
+        if (!resolvedTier) {
+          return {
+            success: false,
+            message: 'Unrecognized Paddle price or product ID',
+            event_type,
+          };
+        }
+        const effectiveTier = resolvedTier;
         const effectiveStatus = isCanceled ? 'canceled' : isCancelScheduled ? 'canceling' : status;
         const cancelAt = isCanceled
           ? null

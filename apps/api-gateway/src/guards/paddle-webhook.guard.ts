@@ -11,6 +11,8 @@ import {
 import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
 
+const WEBHOOK_TOLERANCE_SECONDS = 300;
+
 @Injectable()
 export class PaddleWebhookGuard implements CanActivate {
   private readonly _logger = new Logger(PaddleWebhookGuard.name);
@@ -19,9 +21,18 @@ export class PaddleWebhookGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest<RawBodyRequest<Request>>();
-    const webhookSecret = this._configService.get<string>('PADDLE_WEBHOOK_SECRET');
+    const webhookSecret = this._configService.get<string>('PADDLE_WEBHOOK_SECRET')?.trim();
+    const isProduction =
+      (this._configService.get<string>('NODE_ENV') || process.env.NODE_ENV || '').toLowerCase() ===
+      'production';
 
     if (!webhookSecret) {
+      if (isProduction) {
+        this._logger.error(
+          'PADDLE_WEBHOOK_SECRET is missing in production; rejecting unverified webhook.',
+        );
+        throw new UnauthorizedException('Paddle webhook verification is not configured');
+      }
       this._logger.warn(
         'PADDLE_WEBHOOK_SECRET is not configured; skipping Paddle signature verification in development/sandbox',
       );
@@ -61,16 +72,29 @@ export class PaddleWebhookGuard implements CanActivate {
         throw new UnauthorizedException('Malformed Paddle-Signature header');
       }
 
+      const timestampSec = Number(ts);
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (
+        !Number.isFinite(timestampSec) ||
+        timestampSec <= 0 ||
+        Math.abs(nowSec - timestampSec) > WEBHOOK_TOLERANCE_SECONDS
+      ) {
+        this._logger.warn(
+          `Rejected stale/invalid Paddle webhook timestamp ts=${ts} (now=${nowSec})`,
+        );
+        throw new UnauthorizedException('Expired or invalid Paddle webhook timestamp');
+      }
+
       const signedPayload = `${ts}:${rawBody}`;
       const computedHash = crypto
         .createHmac('sha256', webhookSecret)
         .update(signedPayload)
         .digest('hex');
 
-      const isValid = crypto.timingSafeEqual(
-        Buffer.from(computedHash, 'utf8'),
-        Buffer.from(h1, 'utf8'),
-      );
+      const computedBuf = Buffer.from(computedHash, 'utf8');
+      const sigBuf = Buffer.from(h1, 'utf8');
+      const isValid =
+        computedBuf.length === sigBuf.length && crypto.timingSafeEqual(computedBuf, sigBuf);
 
       if (!isValid) {
         this._logger.error('Paddle webhook signature verification failed');

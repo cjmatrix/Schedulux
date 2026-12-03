@@ -3,13 +3,14 @@ import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ClientsModule, Transport } from '@nestjs/microservices';
 import { ThrottlerModule } from '@nestjs/throttler';
+import { CircuitBreakerModule } from '@repo/circuit-breaker';
 import { LoggerModule } from 'nestjs-pino';
 import { CustomerChatController } from './controllers/customer-chat.controller.js';
 import { CorsOriginGuard } from './guards/cors-origin.guard.js';
 import { CustomerThrottlerGuard } from './guards/customer-throttler.guard.js';
+import { TenantStatusGuard } from './guards/tenant-status.guard.js';
 import { TenantTokenQuotaGuard } from './guards/tenant-token-quota.guard.js';
 import { RedisModule } from './modules/redis.module.js';
-import { CircuitBreakerModule } from '@repo/circuit-breaker';
 import { RedisService } from './services/redis.service.js';
 import { ThrottlerStorageRedisService } from './services/throttler-storage-redis.service.js';
 
@@ -101,11 +102,29 @@ const grpcChannelOptions = {
           },
         },
       },
+      {
+        name: 'TENANT_PACKAGE',
+        transport: Transport.GRPC,
+        options: {
+          url: process.env.IDENTITY_GRPC_URL || process.env.TENANT_SERVICE_URL || 'localhost:50051',
+          channelOptions: grpcChannelOptions,
+          package: 'tenant',
+          protoPath: require.resolve('@repo/proto/tenant.proto'),
+          loader: {
+            keepCase: true,
+            longs: String,
+            enums: String,
+            defaults: true,
+            oneofs: true,
+          },
+        },
+      },
     ]),
   ],
   controllers: [CustomerChatController],
   providers: [
     CorsOriginGuard,
+    TenantStatusGuard,
     TenantTokenQuotaGuard,
     {
       provide: APP_GUARD,

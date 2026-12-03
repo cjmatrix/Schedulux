@@ -34,11 +34,12 @@ import {
 } from '../dtos/customer-chat.dto.js';
 import { CorsOriginGuard } from '../guards/cors-origin.guard.js';
 import { CustomerSessionGuard } from '../guards/customer-session.guard.js';
+import { TenantStatusGuard } from '../guards/tenant-status.guard.js';
 import { createSignedSession, signSessionId } from '../utils/session-token.util.js';
 import { CIRCUIT_BREAKER_SERVICE, ICircuitBreakerService } from '@repo/circuit-breaker';
 
 @Controller(API_ROUTES.PUBLIC_CHAT.BASE)
-@UseGuards(CorsOriginGuard, CustomerSessionGuard)
+@UseGuards(CorsOriginGuard, TenantStatusGuard, CustomerSessionGuard)
 export class CustomerChatController implements OnModuleInit {
   private readonly _logger = new Logger(CustomerChatController.name);
   private _knowledgeService!: KnowledgeServiceClient;

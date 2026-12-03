@@ -11,6 +11,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tracers import LangChainTracer
 from langgraph.graph import END, StateGraph
 
+from agent_orchestrator.clients.redis_client import is_tenant_suspended
 from agent_orchestrator.mcp.scheduling_mcp_server import get_scheduling_mcp_tools
 from agent_orchestrator.repositories.customer_message_repository import CustomerMessageRepository
 from agent_orchestrator.services.token_service import TokenTrackingService, TokenUsageTracker
@@ -250,6 +251,16 @@ async def process_customer_chat(
         is_sandbox = False
     else:
         is_sandbox = bool(session_id and session_id.startswith("sandbox_"))
+
+    if await is_tenant_suspended(tenant_id):
+        logger.warning("[CustomerAgent] Blocked chat for suspended tenant %s.", tenant_id)
+        return {
+            "session_id": session_id,
+            "response": "This assistant is temporarily unavailable. Please contact the business directly.",
+            "user_message_id": "",
+            "agent_message_id": "",
+            "created_at": "",
+        }
 
    
     pre_tasks: list[Any] = [
@@ -495,6 +506,23 @@ async def process_customer_chat_stream(
         is_sandbox = False
     else:
         is_sandbox = bool(session_id and session_id.startswith("sandbox_"))
+
+    if await is_tenant_suspended(tenant_id):
+        logger.warning("[CustomerAgentStream] Blocked stream for suspended tenant %s.", tenant_id)
+        suspended_msg = (
+            "This assistant is temporarily unavailable. Please contact the business directly."
+        )
+        yield {
+            "event_type": "error",
+            "session_id": session_id,
+            "error": "TENANT_SUSPENDED",
+            "delta": suspended_msg,
+            "response": suspended_msg,
+            "user_message_id": "",
+            "agent_message_id": "",
+            "created_at": "",
+        }
+        return
 
     pre_tasks: list[Any] = [
         _customer_msg_repo.save_message(

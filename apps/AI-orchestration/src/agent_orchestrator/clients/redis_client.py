@@ -22,6 +22,23 @@ def get_redis_client() -> aioredis.Redis:
     return _redis_client
 
 
+def get_tenant_status_redis_key(tenant_id: str) -> str:
+    return f"tenant:{tenant_id}:status"
+
+
+async def is_tenant_suspended(tenant_id: str) -> bool:
+    """Check cached tenant status in Redis so suspended workspaces cannot consume agent resources."""
+    if not tenant_id:
+        return False
+    try:
+        client = get_redis_client()
+        val = await client.get(get_tenant_status_redis_key(tenant_id))
+        return bool(val and str(val).strip().lower() == "suspended")
+    except Exception as e:
+        print(f"[Redis] Error getting tenant status for {tenant_id}: {e}", flush=True)
+        return False
+
+
 def get_draft_redis_key(tenant_id: str, agent_id: str) -> str:
     return f"agent:draft:{tenant_id}:{agent_id}"
 

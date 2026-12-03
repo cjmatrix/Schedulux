@@ -135,6 +135,20 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async getTenantStatus(tenantId: string): Promise<string | null> {
+    try {
+      const status = await this.get(`tenant:${tenantId}:status`);
+      return status ? status.trim().toLowerCase() : null;
+    } catch (err) {
+      this._logger.warn(`Failed to resolve tenant status for ${tenantId}:`, err);
+      return null;
+    }
+  }
+
+  async setTenantStatus(tenantId: string, status: string, ttlSeconds = 86400 * 30): Promise<void> {
+    await this.set(`tenant:${tenantId}:status`, status.trim().toLowerCase(), ttlSeconds);
+  }
+
   async getCachedTierConfig(tier?: string | null): Promise<TierConfig> {
     return resolveTierConfigWithCache(this, tier);
   }

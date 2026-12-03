@@ -45,6 +45,7 @@ export const GRPC_METHODS = {
     GET_BILLING_INFO: 'GetTenantBillingInfo',
     PROCESS_PADDLE_WEBHOOK: 'ProcessPaddleWebhook',
     CREATE_PADDLE_CHECKOUT: 'CreatePaddleCheckout',
+    CANCEL_PADDLE_SUBSCRIPTION: 'CancelPaddleSubscription',
   },
   DASHBOARD_AUTH: {
     LOGIN: 'Login',

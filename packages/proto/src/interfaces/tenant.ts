@@ -166,6 +166,7 @@ export interface GetTenantBillingInfoResponse {
   paddle_customer_id: string;
   paddle_subscription_id: string;
   subscription_status: string;
+  subscription_cancel_at?: string | undefined;
 }
 
 export interface PaddleWebhookRequest {
@@ -190,6 +191,21 @@ export interface CreatePaddleCheckoutResponse {
   success: boolean;
   transaction_id: string;
   message: string;
+  action?: string | undefined;
+  tier?: string | undefined;
+}
+
+export interface CancelPaddleSubscriptionRequest {
+  tenant_id: string;
+  cancel_immediately?: boolean | undefined;
+}
+
+export interface CancelPaddleSubscriptionResponse {
+  success: boolean;
+  message: string;
+  subscription_status: string;
+  effective_at?: string | undefined;
+  tier: string;
 }
 
 export const TENANT_PACKAGE_NAME = "tenant";
@@ -310,6 +326,11 @@ export interface TenantServiceClient {
     request: CreatePaddleCheckoutRequest,
     metadata?: Metadata,
   ): Observable<CreatePaddleCheckoutResponse>;
+
+  cancelPaddleSubscription(
+    request: CancelPaddleSubscriptionRequest,
+    metadata?: Metadata,
+  ): Observable<CancelPaddleSubscriptionResponse>;
 }
 
 export interface TenantServiceController {
@@ -350,6 +371,14 @@ export interface TenantServiceController {
     request: CreatePaddleCheckoutRequest,
     metadata?: Metadata,
   ): Promise<CreatePaddleCheckoutResponse> | Observable<CreatePaddleCheckoutResponse> | CreatePaddleCheckoutResponse;
+
+  cancelPaddleSubscription(
+    request: CancelPaddleSubscriptionRequest,
+    metadata?: Metadata,
+  ):
+    | Promise<CancelPaddleSubscriptionResponse>
+    | Observable<CancelPaddleSubscriptionResponse>
+    | CancelPaddleSubscriptionResponse;
 }
 
 export function TenantServiceControllerMethods() {
@@ -362,6 +391,7 @@ export function TenantServiceControllerMethods() {
       "getTenantBillingInfo",
       "processPaddleWebhook",
       "createPaddleCheckout",
+      "cancelPaddleSubscription",
     ];
     for (const method of grpcMethods) {
       const descriptor: any = Reflect.getOwnPropertyDescriptor(constructor.prototype, method);

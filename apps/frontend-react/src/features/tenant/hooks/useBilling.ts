@@ -2,6 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import {
   billingApi,
+  type CancelSubscriptionResult,
+  type CreateCheckoutResult,
   type PaddlePublicConfig,
   type SubscriptionDetails,
   type TierConfig,
@@ -58,10 +60,34 @@ export function useInvalidateBilling() {
 }
 
 export function useCreateCheckout() {
-  return useMutation<{ transaction_id: string }, Error, { plan: string }>({
+  const queryClient = useQueryClient();
+  return useMutation<CreateCheckoutResult & { message?: string }, Error, { plan: string }>({
     mutationFn: async ({ plan }) => {
       const res = await billingApi.createCheckout(plan);
-      return res.data;
+      return { ...res.data, message: res.message };
+    },
+    onSuccess: (data) => {
+      if (data.action === 'updated') {
+        queryClient.invalidateQueries({ queryKey: BILLING_KEYS.subscription() });
+      }
+    },
+  });
+}
+
+export function useCancelSubscription() {
+  const queryClient = useQueryClient();
+  return useMutation<
+    CancelSubscriptionResult & { message?: string },
+    Error,
+    { cancelImmediately?: boolean } | undefined
+  >({
+    mutationFn: async (vars) => {
+      const cancelImmediately = Boolean(vars?.cancelImmediately);
+      const res = await billingApi.cancelSubscription(cancelImmediately);
+      return { ...res.data, message: res.message };
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: BILLING_KEYS.subscription() });
     },
   });
 }

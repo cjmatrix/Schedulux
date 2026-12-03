@@ -16,10 +16,12 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
+import { ConfirmationModal } from '../../../components/ConfirmationModal';
 import type { TierConfig } from '../api/billingApi';
 import {
   useBillingConfig,
   useBillingSubscription,
+  useCancelSubscription,
   useCreateCheckout,
   useInvalidateBilling,
 } from '../hooks/useBilling';
@@ -211,12 +213,16 @@ export default function BillingPage() {
   const { data: paddleConfig } = useBillingConfig();
   const invalidateBilling = useInvalidateBilling();
   const createCheckoutMutation = useCreateCheckout();
+  const cancelSubscriptionMutation = useCancelSubscription();
 
   const [paddleInstance, setPaddleInstance] = useState<Paddle | null>(null);
   const [loadingTier, setLoadingTier] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(false);
+  const [showCancelModal, setShowCancelModal] = useState(false);
   const [showSuccessBanner, setShowSuccessBanner] = useState(paymentSuccess);
   const hasHandledSuccessRef = useRef(false);
+
+  const paddleEnvironment = paddleConfig?.environment || 'sandbox';
 
   useEffect(() => {
     let isMounted = true;
@@ -224,7 +230,7 @@ export default function BillingPage() {
     if (paddleInstance || !paddleConfig?.client_token) return;
 
     initializePaddle({
-      environment: 'sandbox',
+      environment: paddleEnvironment,
       token: paddleConfig.client_token,
     })
       .then((paddle) => {
@@ -239,7 +245,7 @@ export default function BillingPage() {
     return () => {
       isMounted = false;
     };
-  }, [paddleConfig?.client_token, paddleInstance]);
+  }, [paddleConfig?.client_token, paddleEnvironment, paddleInstance]);
 
   useEffect(() => {
     if (paymentSuccess && !hasHandledSuccessRef.current) {
@@ -255,40 +261,85 @@ export default function BillingPage() {
   }, [paymentSuccess, invalidateBilling, searchParams, setSearchParams]);
 
   const currentTier = (subscription?.tier || 'starter').toLowerCase();
+  const subStatus = (subscription?.status || 'active').toLowerCase();
+  const isCanceling = subStatus === 'canceling' || Boolean(subscription?.subscription_cancel_at);
+  const hasActivePaddleSub = Boolean(
+    subscription?.paddle_subscription_id && subStatus !== 'canceled',
+  );
+  const canCancelSubscription = currentTier !== 'starter' && hasActivePaddleSub && !isCanceling;
+
+  const formattedCancelDate = useMemo(() => {
+    if (!subscription?.subscription_cancel_at) return null;
+    try {
+      return new Date(subscription.subscription_cancel_at).toLocaleDateString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      });
+    } catch {
+      return subscription.subscription_cancel_at;
+    }
+  }, [subscription?.subscription_cancel_at]);
+
   const plans = useMemo(
     () => buildPlanDefinitions(subscription?.all_tiers),
     [subscription?.all_tiers],
   );
   const activeTierConfig = subscription?.tier_config;
 
+  const handleConfirmCancelSubscription = async () => {
+    try {
+      const res = await cancelSubscriptionMutation.mutateAsync({});
+      toast.success(res.message || 'Subscription auto-renewal canceled.');
+      setShowCancelModal(false);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to cancel subscription';
+      toast.error(msg);
+    }
+  };
+
   const handleCheckout = async (plan: PlanDefinition) => {
-    if (plan.key === currentTier) {
+    if (plan.key === currentTier && !isCanceling) {
       toast.info(`You are currently on the ${plan.name} plan.`);
       return;
     }
 
     if (plan.key === 'starter') {
-      toast.info('Starter is the free baseline plan.');
-      return;
-    }
-
-    const clientToken = paddleConfig?.client_token;
-    if (!clientToken) {
-      setShowGuide(true);
-      toast.error(
-        'Paddle Client Token is not yet configured. Please set PADDLE_CLIENT_TOKEN in the backend .env.',
-        { duration: 6000 },
-      );
+      if (canCancelSubscription) {
+        setShowCancelModal(true);
+      } else {
+        toast.info('Starter is the free baseline plan.');
+      }
       return;
     }
 
     setLoadingTier(plan.key);
 
     try {
+      const checkoutRes = await createCheckoutMutation.mutateAsync({ plan: plan.key });
+
+    
+      if (checkoutRes.action === 'updated') {
+        toast.success(
+          checkoutRes.message || `Subscription updated to ${plan.name} plan (prorated).`,
+        );
+        return;
+      }
+
+      const clientToken = paddleConfig?.client_token;
+      if (!clientToken) {
+        setShowGuide(true);
+        toast.error(
+          'Paddle Client Token is not yet configured. Please set PADDLE_CLIENT_TOKEN in the backend .env.',
+          { duration: 6000 },
+        );
+        return;
+      }
+
       let paddle = paddleInstance;
       if (!paddle) {
         const initialized = await initializePaddle({
-          environment: 'sandbox',
+          environment: paddleEnvironment,
           token: clientToken,
         });
         paddle = initialized ?? null;
@@ -298,8 +349,6 @@ export default function BillingPage() {
       if (!paddle) {
         throw new Error('Unable to initialize Paddle SDK');
       }
-
-      const checkoutRes = await createCheckoutMutation.mutateAsync({ plan: plan.key });
 
       paddle.Checkout.open({
         transactionId: checkoutRes.transaction_id,
@@ -518,10 +567,20 @@ export default function BillingPage() {
               <ShieldCheck className="w-6 h-6" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-bold text-slate-900 capitalize">{currentTier} Plan</h2>
-                <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  {subscription?.status || 'Active'}
+                <span
+                  className={`px-2 py-0.5 text-xs font-semibold rounded-full border capitalize ${
+                    isCanceling
+                      ? 'bg-amber-50 text-amber-700 border-amber-200'
+                      : subStatus === 'past_due'
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : subStatus === 'canceled'
+                          ? 'bg-slate-100 text-slate-600 border-slate-200'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  }`}
+                >
+                  {isCanceling ? 'Canceling at Period End' : subscription?.status || 'Active'}
                 </span>
                 {currentTier === 'starter' && (
                   <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-slate-100 text-slate-600 border border-slate-200">
@@ -533,10 +592,20 @@ export default function BillingPage() {
                 {subscription?.tier_config?.description ||
                   'Active workspace subscription and rate limit configuration.'}
               </p>
+              {isCanceling && (
+                <p className="text-xs font-medium text-amber-700 mt-1.5">
+                  Auto-renewal is turned off. Your <span className="capitalize">{currentTier}</span>{' '}
+                  quotas remain active
+                  {formattedCancelDate
+                    ? ` until ${formattedCancelDate}`
+                    : ' until the end of this billing period'}
+                  , then move to Starter.
+                </p>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-4 text-xs text-slate-500">
+          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500">
             <div>
               <span className="font-semibold text-slate-700 block">Workspace Rate Limit</span>
               <span>{subscription?.tier_config?.rate_limit_rpm || 60} RPM</span>
@@ -544,9 +613,25 @@ export default function BillingPage() {
             <div className="border-l border-slate-200 pl-4">
               <span className="font-semibold text-slate-700 block">Billing Method</span>
               <span>
-                {subscription?.paddle_subscription_id ? 'Paddle Sandbox' : 'Default Workspace'}
+                {subscription?.paddle_subscription_id
+                  ? paddleEnvironment === 'production'
+                    ? 'Paddle Billing'
+                    : 'Paddle Sandbox'
+                  : 'Default Workspace'}
               </span>
             </div>
+            {canCancelSubscription && (
+              <div className="border-l border-slate-200 pl-4">
+                <button
+                  type="button"
+                  onClick={() => setShowCancelModal(true)}
+                  disabled={cancelSubscriptionMutation.isPending}
+                  className="px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold transition cursor-pointer disabled:opacity-50"
+                >
+                  Cancel Subscription
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -617,6 +702,8 @@ export default function BillingPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 pt-4">
           {plans.map((plan) => {
             const isCurrent = currentTier === plan.key;
+            const isCurrentNonCanceling = isCurrent && !isCanceling;
+            const isStarterDowngrade = plan.key === 'starter' && canCancelSubscription;
             const isLoading = loadingTier === plan.key;
 
             return (
@@ -680,27 +767,36 @@ export default function BillingPage() {
                 <button
                   type="button"
                   onClick={() => handleCheckout(plan)}
-                  disabled={isCurrent || isLoading}
+                  disabled={isCurrentNonCanceling || isLoading}
                   className={`w-full py-2.5 px-4 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
-                    isCurrent
+                    isCurrentNonCanceling
                       ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-                      : plan.isPopular
-                        ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/20 active:scale-98'
-                        : 'bg-slate-950 hover:bg-black text-white active:scale-98'
+                      : isStarterDowngrade
+                        ? 'bg-white text-rose-700 border border-rose-200 hover:bg-rose-50 active:scale-98'
+                        : plan.isPopular
+                          ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/20 active:scale-98'
+                          : 'bg-slate-950 hover:bg-black text-white active:scale-98'
                   }`}
                 >
                   {isLoading ? (
                     <>
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      Opening Paddle Checkout...
+                      {hasActivePaddleSub ? 'Updating Plan...' : 'Opening Paddle Checkout...'}
                     </>
-                  ) : isCurrent ? (
+                  ) : isCurrentNonCanceling ? (
                     'Current Plan'
+                  ) : isCurrent && isCanceling ? (
+                    <>
+                      Resume {plan.name}
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </>
+                  ) : isStarterDowngrade ? (
+                    'Downgrade to Starter'
                   ) : plan.key === 'starter' ? (
                     'Free Baseline'
                   ) : (
                     <>
-                      Upgrade to {plan.name}
+                      {hasActivePaddleSub ? `Switch to ${plan.name}` : `Upgrade to ${plan.name}`}
                       <ArrowRight className="w-3.5 h-3.5" />
                     </>
                   )}
@@ -732,6 +828,26 @@ export default function BillingPage() {
           </span>
         </div>
       </div>
+
+      <ConfirmationModal
+        isOpen={showCancelModal}
+        onClose={() => {
+          if (!cancelSubscriptionMutation.isPending) setShowCancelModal(false);
+        }}
+        onConfirm={handleConfirmCancelSubscription}
+        variant="warn"
+        isLoading={cancelSubscriptionMutation.isPending}
+        title="Cancel Subscription?"
+        description={
+          <>
+            Your <span className="font-semibold capitalize">{currentTier}</span> subscription will
+            stop auto-renewing via Paddle. You will keep full access until the end of your current
+            billing period, after which your workspace will move to the free Starter plan.
+          </>
+        }
+        confirmText="Cancel Auto-Renewal"
+        cancelText="Keep Subscription"
+      />
     </div>
   );
 }

@@ -20,6 +20,7 @@ const tenantSchema = new mongoose.Schema({
     paddle_customer_id: { type: String, default: null, index: true },
     paddle_subscription_id: { type: String, default: null, index: true },
     subscription_status: { type: String, default: 'active' },
+    subscription_cancel_at: { type: Date, default: null },
     status: { type: String, default: 'active' },
     monthly_token_limit: { type: Number, default: null },
     created_at: { type: Date, default: Date.now },

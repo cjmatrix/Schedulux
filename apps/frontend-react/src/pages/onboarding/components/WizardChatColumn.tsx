@@ -1,5 +1,5 @@
 import type { Operation } from 'fast-json-patch';
-import { AlertTriangle, ArrowRight, Bot, Paperclip, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Bot,  SlidersHorizontal } from 'lucide-react';
 import React, { useEffect, useRef } from 'react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import type { Message } from '../types.js';
@@ -247,13 +247,7 @@ export const WizardChatColumn: React.FC<WizardChatColumnProps> = ({
       <div className="p-3 sm:p-4 bg-white border-t border-slate-200/80 flex-shrink-0">
         <form onSubmit={onSendMessage} className="space-y-2">
           <div className="bg-slate-50 border border-slate-200 rounded-full flex items-center px-3.5 sm:px-4 py-2 gap-2 shadow-2xs focus-within:border-slate-400 focus-within:bg-white transition">
-            <button
-              type="button"
-              className="text-slate-400 hover:text-slate-600 transition cursor-pointer p-1"
-              title="Attach roster file"
-            >
-              <Paperclip className="w-4 h-4" />
-            </button>
+           
             <input
               type="text"
               value={inputValue}

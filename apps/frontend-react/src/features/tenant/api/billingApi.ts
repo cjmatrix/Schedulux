@@ -25,9 +25,22 @@ export interface SubscriptionDetails {
   status: string;
   paddle_customer_id: string | null;
   paddle_subscription_id: string | null;
+  subscription_cancel_at?: string | null;
   tier_config: TierConfig;
   usage: SubscriptionUsage;
   all_tiers: Record<string, TierConfig>;
+}
+
+export interface CreateCheckoutResult {
+  transaction_id: string;
+  action?: 'checkout' | 'updated' | 'error';
+  tier?: string;
+}
+
+export interface CancelSubscriptionResult {
+  subscription_status: string;
+  effective_at: string | null;
+  tier: string;
 }
 
 export interface PaddlePublicConfig {
@@ -62,10 +75,20 @@ export const billingApi = {
     return response.data;
   },
 
-  createCheckout: async (plan: string): Promise<ApiResponse<{ transaction_id: string }>> => {
-    const response = await axiosClient.post<ApiResponse<{ transaction_id: string }>>(
+  createCheckout: async (plan: string): Promise<ApiResponse<CreateCheckoutResult>> => {
+    const response = await axiosClient.post<ApiResponse<CreateCheckoutResult>>(
       '/api/v1/tenant/billing/checkout',
       { plan },
+    );
+    return response.data;
+  },
+
+  cancelSubscription: async (
+    cancelImmediately = false,
+  ): Promise<ApiResponse<CancelSubscriptionResult>> => {
+    const response = await axiosClient.post<ApiResponse<CancelSubscriptionResult>>(
+      '/api/v1/tenant/billing/cancel',
+      { cancel_immediately: cancelImmediately },
     );
     return response.data;
   },

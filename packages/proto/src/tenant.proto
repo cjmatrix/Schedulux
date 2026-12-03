@@ -34,6 +34,7 @@ service TenantService {
   rpc GetTenantBillingInfo (GetTenantBillingInfoRequest) returns (GetTenantBillingInfoResponse);
   rpc ProcessPaddleWebhook (PaddleWebhookRequest) returns (PaddleWebhookResponse);
   rpc CreatePaddleCheckout (CreatePaddleCheckoutRequest) returns (CreatePaddleCheckoutResponse);
+  rpc CancelPaddleSubscription (CancelPaddleSubscriptionRequest) returns (CancelPaddleSubscriptionResponse);
 }
 
 message GetTenantByIdRequest {
@@ -181,6 +182,7 @@ message GetTenantBillingInfoResponse {
   string paddle_customer_id = 3;
   string paddle_subscription_id = 4;
   string subscription_status = 5;
+  optional string subscription_cancel_at = 6;
 }
 
 message PaddleWebhookRequest {
@@ -205,6 +207,21 @@ message CreatePaddleCheckoutResponse {
   bool success = 1;
   string transaction_id = 2;
   string message = 3;
+  optional string action = 4;
+  optional string tier = 5;
+}
+
+message CancelPaddleSubscriptionRequest {
+  string tenant_id = 1;
+  optional bool cancel_immediately = 2;
+}
+
+message CancelPaddleSubscriptionResponse {
+  bool success = 1;
+  string message = 2;
+  string subscription_status = 3;
+  optional string effective_at = 4;
+  string tier = 5;
 }
 
 

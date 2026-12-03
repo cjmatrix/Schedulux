@@ -1,6 +1,8 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type {
+  CancelPaddleSubscriptionRequest,
+  CancelPaddleSubscriptionResponse,
   CreatePaddleCheckoutRequest,
   CreatePaddleCheckoutResponse,
   GetTenantBillingInfoRequest,
@@ -25,10 +27,16 @@ interface PaddleEventItem {
   };
 }
 
+interface PaddleScheduledChange {
+  action?: string;
+  effective_at?: string | null;
+}
+
 interface PaddleEventData {
   id?: string;
   status?: string;
   customer_id?: string;
+  scheduled_change?: PaddleScheduledChange | null;
   items?: PaddleEventItem[];
   custom_data?: {
     tenantId?: string;
@@ -132,6 +140,98 @@ export class BillingService implements IBillingService {
     return 'pro';
   }
 
+  private async _callPaddleApi<T>(
+    path: string,
+    method: 'GET' | 'POST' | 'PATCH',
+    body?: Record<string, unknown>,
+  ): Promise<{
+    ok: boolean;
+    status: number;
+    data?: T;
+    errorCode?: string;
+    errorDetail: string;
+  }> {
+    const apiKey = this._configService.get<string>('PADDLE_API_KEY');
+    if (!apiKey) {
+      this._logger.error('PADDLE_API_KEY is not configured on the server');
+      return {
+        ok: false,
+        status: 500,
+        errorDetail: 'PADDLE_API_KEY is not configured on the server',
+      };
+    }
+
+    const paddleEnvironment = this._configService.get<string>('PADDLE_ENVIRONMENT') || 'sandbox';
+    const baseUrl =
+      paddleEnvironment === 'production'
+        ? 'https://api.paddle.com'
+        : 'https://sandbox-api.paddle.com';
+
+    try {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+
+      const responseData = (await response.json().catch(() => ({}))) as {
+        data?: T;
+        error?: { code?: string; message?: string; detail?: string };
+      };
+
+      const errorDetail =
+        responseData.error?.detail || responseData.error?.message || response.statusText;
+
+      return {
+        ok: response.ok,
+        status: response.status,
+        data: responseData.data,
+        errorCode: responseData.error?.code,
+        errorDetail,
+      };
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : 'Unknown network error';
+      this._logger.error(`Exception while calling Paddle API (${method} ${path}): ${errMsg}`, err);
+      return {
+        ok: false,
+        status: 502,
+        errorDetail: `Failed to communicate with Paddle API: ${errMsg}`,
+      };
+    }
+  }
+
+  private _isStaleSubscriptionEvent(
+    activeSubId: string | undefined | null,
+    incomingSubId: string,
+    eventType: string,
+    tenantId: string,
+  ): boolean {
+    if (activeSubId && incomingSubId && activeSubId !== incomingSubId) {
+      this._logger.warn(
+        `Ignoring ${eventType} for stale subscription ${incomingSubId} (active subscription for ${tenantId} is ${activeSubId})`,
+      );
+      return true;
+    }
+    return false;
+  }
+
+  private async _cancelSupersededSubscription(oldSubId: string, newSubId: string): Promise<void> {
+    this._logger.warn(
+      `Canceling superseded subscription ${oldSubId} after newer subscription ${newSubId} became active`,
+    );
+    const res = await this._callPaddleApi(`/subscriptions/${oldSubId}/cancel`, 'POST', {
+      effective_from: 'immediately',
+    });
+    if (!res.ok) {
+      this._logger.error(
+        `Failed to auto-cancel superseded subscription ${oldSubId}: ${res.errorDetail}`,
+      );
+    }
+  }
+
   private async _findTenant(tenantId?: string, subscriptionId?: string, customerId?: string) {
     if (tenantId) {
       const found = await this._tenantRepo.findByTenantId(tenantId);
@@ -187,6 +287,14 @@ export class BillingService implements IBillingService {
       case 'subscription.activated': {
         const tier = this._resolveTier(data);
         const { amount, currency } = this._extractAmountAndCurrency(data);
+        const previousSubId = tenant.paddle_subscription_id;
+        const hadOtherActiveSub = Boolean(
+          previousSubId &&
+            subscriptionId &&
+            previousSubId !== subscriptionId &&
+            tenant.subscription_status !== 'canceled',
+        );
+
         this._logger.log(
           `Activating subscription ${subscriptionId} for tenant ${tenant._id} at tier ${tier}`,
         );
@@ -197,6 +305,7 @@ export class BillingService implements IBillingService {
             paddle_customer_id: customerId || tenant.paddle_customer_id,
             paddle_subscription_id: subscriptionId || tenant.paddle_subscription_id,
             subscription_status: status,
+            subscription_cancel_at: null,
           });
 
           if (this._billingLedgerRepo) {
@@ -221,16 +330,40 @@ export class BillingService implements IBillingService {
         });
 
         await this._cacheRepo.set(`tenant:${tenant._id}:tier`, tier);
+
+        if (hadOtherActiveSub && previousSubId) {
+          void this._cancelSupersededSubscription(previousSubId, subscriptionId);
+        }
         break;
       }
 
       case 'subscription.updated': {
+        if (
+          this._isStaleSubscriptionEvent(
+            tenant.paddle_subscription_id,
+            subscriptionId,
+            event_type,
+            tenant._id,
+          )
+        ) {
+          break;
+        }
+
         const isCanceled = status === 'canceled';
+        const isCancelScheduled = !isCanceled && data.scheduled_change?.action === 'cancel';
         const effectiveTier = isCanceled ? 'starter' : this._resolveTier(data);
+        const effectiveStatus = isCanceled ? 'canceled' : isCancelScheduled ? 'canceling' : status;
+        const cancelAt = isCanceled
+          ? null
+          : isCancelScheduled && data.scheduled_change?.effective_at
+            ? new Date(data.scheduled_change.effective_at)
+            : isCancelScheduled
+              ? tenant.subscription_cancel_at ?? null
+              : null;
         const { amount, currency } = this._extractAmountAndCurrency(data);
 
         this._logger.log(
-          `Updating subscription ${subscriptionId} for tenant ${tenant._id} to status ${status}, tier ${effectiveTier}`,
+          `Updating subscription ${subscriptionId} for tenant ${tenant._id} to status ${effectiveStatus}, tier ${effectiveTier}`,
         );
 
         await this._executeTransaction(async () => {
@@ -238,7 +371,8 @@ export class BillingService implements IBillingService {
             tier: effectiveTier,
             paddle_customer_id: customerId || tenant.paddle_customer_id,
             paddle_subscription_id: subscriptionId || tenant.paddle_subscription_id,
-            subscription_status: status,
+            subscription_status: effectiveStatus,
+            subscription_cancel_at: cancelAt,
           });
 
           if (this._billingLedgerRepo) {
@@ -250,11 +384,12 @@ export class BillingService implements IBillingService {
               amount,
               currency,
               tier: effectiveTier,
-              status: isCanceled ? 'canceled' : 'updated',
+              status: isCanceled ? 'canceled' : isCancelScheduled ? 'cancel_scheduled' : 'updated',
               paddle_customer_id: customerId || tenant.paddle_customer_id,
               paddle_subscription_id: subscriptionId || tenant.paddle_subscription_id,
               details: {
-                subscription_status: status,
+                subscription_status: effectiveStatus,
+                scheduled_change: data.scheduled_change,
                 items: data.items,
                 custom_data: data.custom_data,
               },
@@ -267,6 +402,17 @@ export class BillingService implements IBillingService {
       }
 
       case 'subscription.canceled': {
+        if (
+          this._isStaleSubscriptionEvent(
+            tenant.paddle_subscription_id,
+            subscriptionId,
+            event_type,
+            tenant._id,
+          )
+        ) {
+          break;
+        }
+
         this._logger.log(
           `Subscription ${subscriptionId} canceled for tenant ${tenant._id}. Downgrading to starter`,
         );
@@ -275,6 +421,7 @@ export class BillingService implements IBillingService {
           await this._tenantRepo.update(tenant._id, {
             tier: 'starter',
             subscription_status: 'canceled',
+            subscription_cancel_at: null,
           });
 
           if (this._billingLedgerRepo) {
@@ -298,6 +445,17 @@ export class BillingService implements IBillingService {
       }
 
       case 'subscription.past_due': {
+        if (
+          this._isStaleSubscriptionEvent(
+            tenant.paddle_subscription_id,
+            subscriptionId,
+            event_type,
+            tenant._id,
+          )
+        ) {
+          break;
+        }
+
         this._logger.warn(
           `Subscription ${subscriptionId} past due for tenant ${tenant._id}`,
         );
@@ -450,6 +608,9 @@ export class BillingService implements IBillingService {
       paddle_customer_id: tenant.paddle_customer_id || '',
       paddle_subscription_id: tenant.paddle_subscription_id || '',
       subscription_status: tenant.subscription_status || 'active',
+      subscription_cancel_at: tenant.subscription_cancel_at
+        ? new Date(tenant.subscription_cancel_at).toISOString()
+        : undefined,
     };
   }
 
@@ -466,7 +627,7 @@ export class BillingService implements IBillingService {
       };
     }
 
-    const normalizedPlan = (plan || '').toLowerCase().trim();
+    const normalizedPlan = (plan || '').toLowerCase().trim() as TenantTier;
     if (!['pro', 'business', 'enterprise'].includes(normalizedPlan)) {
       return {
         success: false,
@@ -486,16 +647,6 @@ export class BillingService implements IBillingService {
       };
     }
 
-    const apiKey = this._configService.get<string>('PADDLE_API_KEY');
-    if (!apiKey) {
-      this._logger.error('PADDLE_API_KEY is not configured on the server');
-      return {
-        success: false,
-        transaction_id: '',
-        message: 'PADDLE_API_KEY is not configured on the server',
-      };
-    }
-
     const tenant = await this._tenantRepo.findByTenantId(tenant_id);
     if (!tenant) {
       return {
@@ -505,11 +656,88 @@ export class BillingService implements IBillingService {
       };
     }
 
-    const paddleEnvironment = this._configService.get<string>('PADDLE_ENVIRONMENT') || 'sandbox';
-    const baseUrl =
-      paddleEnvironment === 'production'
-        ? 'https://api.paddle.com'
-        : 'https://sandbox-api.paddle.com';
+    const existingSubId = tenant.paddle_subscription_id?.trim() || '';
+    const hasActiveSubscription = Boolean(
+      existingSubId && tenant.subscription_status !== 'canceled',
+    );
+    const hasPendingCancel = Boolean(
+      tenant.subscription_cancel_at || tenant.subscription_status === 'canceling',
+    );
+
+    
+    if (hasActiveSubscription) {
+      if (tenant.tier === normalizedPlan && !hasPendingCancel) {
+        return {
+          success: false,
+          transaction_id: '',
+          action: 'error',
+          tier: normalizedPlan,
+          message: `Workspace is already on the ${normalizedPlan} plan.`,
+        };
+      }
+
+      this._logger.log(
+        `Updating active Paddle subscription ${existingSubId} for tenant ${tenant_id} to ${normalizedPlan} (${priceId})`,
+      );
+
+      const patchPayload: Record<string, unknown> = {
+        items: [{ price_id: priceId, quantity: 1 }],
+        proration_billing_mode: 'prorated_immediately',
+        custom_data: { tenant_id },
+      };
+      if (hasPendingCancel) {
+        patchPayload.scheduled_change = null;
+      }
+
+      const patchRes = await this._callPaddleApi<{ id?: string; status?: string }>(
+        `/subscriptions/${existingSubId}`,
+        'PATCH',
+        patchPayload,
+      );
+
+      if (patchRes.ok) {
+        const nextStatus = (patchRes.data?.status || 'active').toLowerCase();
+        
+        await this._tenantRepo.update(tenant._id, {
+          tier: normalizedPlan,
+          subscription_status: nextStatus,
+          subscription_cancel_at: null,
+        });
+
+        await this._cacheRepo.set(`tenant:${tenant._id}:tier`, normalizedPlan);
+
+        return {
+          success: true,
+          transaction_id: '',
+          action: 'updated',
+          tier: normalizedPlan,
+          message: hasPendingCancel
+            ? `Subscription reactivated and updated to ${normalizedPlan}.`
+            : `Plan switched from ${tenant.tier} to ${normalizedPlan} on your active subscription.`,
+        };
+      }
+
+      const isAlreadyCanceledOrMissing =
+        patchRes.status === 404 ||
+        patchRes.errorCode === 'subscription_locked_canceled' ||
+        patchRes.errorDetail.toLowerCase().includes('canceled');
+
+      if (!isAlreadyCanceledOrMissing) {
+        this._logger.error(
+          `Paddle subscription update failed for ${existingSubId}: ${patchRes.errorDetail}`,
+        );
+        return {
+          success: false,
+          transaction_id: '',
+          action: 'error',
+          message: `Paddle API error: ${patchRes.errorDetail}`,
+        };
+      }
+
+      this._logger.warn(
+        `Existing subscription ${existingSubId} is canceled/missing in Paddle; creating fresh checkout for ${tenant_id}.`,
+      );
+    }
 
     const payload: Record<string, unknown> = {
       items: [
@@ -527,53 +755,122 @@ export class BillingService implements IBillingService {
       payload.customer_id = tenant.paddle_customer_id;
     }
 
-    try {
-      this._logger.log(
-        `Creating Paddle transaction for tenant ${tenant_id}, plan ${normalizedPlan}, price ${priceId}`,
-      );
+    this._logger.log(
+      `Creating Paddle transaction for tenant ${tenant_id}, plan ${normalizedPlan}, price ${priceId}`,
+    );
 
-      const response = await fetch(`${baseUrl}/transactions`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      });
+    const txRes = await this._callPaddleApi<{ id?: string }>('/transactions', 'POST', payload);
 
-      const responseData = (await response.json()) as {
-        data?: { id?: string };
-        error?: { message?: string; detail?: string };
-      };
-
-      if (!response.ok || !responseData.data?.id) {
-        const errorDetail =
-          responseData.error?.detail || responseData.error?.message || response.statusText;
-        this._logger.error(`Paddle transaction creation failed: ${errorDetail}`);
-        return {
-          success: false,
-          transaction_id: '',
-          message: `Paddle API error: ${errorDetail}`,
-        };
-      }
-
-      this._logger.log(
-        `Successfully generated Paddle transaction ${responseData.data.id} for tenant ${tenant_id}`,
-      );
-
-      return {
-        success: true,
-        transaction_id: responseData.data.id,
-        message: 'Paddle checkout transaction initialized successfully',
-      };
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : 'Unknown network error';
-      this._logger.error(`Exception while calling Paddle API: ${errMsg}`, err);
+    if (!txRes.ok || !txRes.data?.id) {
+      this._logger.error(`Paddle transaction creation failed: ${txRes.errorDetail}`);
       return {
         success: false,
         transaction_id: '',
-        message: `Failed to communicate with Paddle API: ${errMsg}`,
+        action: 'error',
+        message: `Paddle API error: ${txRes.errorDetail}`,
       };
     }
+
+    this._logger.log(
+      `Successfully generated Paddle transaction ${txRes.data.id} for tenant ${tenant_id}`,
+    );
+
+    return {
+      success: true,
+      transaction_id: txRes.data.id,
+      action: 'checkout',
+      tier: normalizedPlan,
+      message: 'Paddle checkout transaction initialized successfully',
+    };
+  }
+
+  async cancelPaddleSubscription(
+    request: CancelPaddleSubscriptionRequest,
+  ): Promise<CancelPaddleSubscriptionResponse> {
+    const { tenant_id, cancel_immediately } = request;
+    if (!tenant_id) {
+      return {
+        success: false,
+        message: 'Tenant ID is required',
+        subscription_status: 'active',
+        tier: 'starter',
+      };
+    }
+
+    const tenant = await this._tenantRepo.findByTenantId(tenant_id);
+    if (!tenant) {
+      return {
+        success: false,
+        message: `Tenant not found for id ${tenant_id}`,
+        subscription_status: 'active',
+        tier: 'starter',
+      };
+    }
+
+    const subId = tenant.paddle_subscription_id?.trim() || '';
+    if (!subId || tenant.subscription_status === 'canceled') {
+      const currentTier = tenant.tier || 'starter';
+      return {
+        success: false,
+        message:
+          currentTier === 'starter'
+            ? 'Workspace is already on the free Starter plan.'
+            : 'No active Paddle subscription is linked to this workspace.',
+        subscription_status: tenant.subscription_status || 'canceled',
+        tier: currentTier,
+      };
+    }
+
+    const effectiveFrom = cancel_immediately ? 'immediately' : 'next_billing_period';
+    this._logger.log(
+      `Canceling Paddle subscription ${subId} for tenant ${tenant_id} (effective_from=${effectiveFrom})`,
+    );
+
+    const cancelRes = await this._callPaddleApi<{
+      id?: string;
+      status?: string;
+      scheduled_change?: PaddleScheduledChange | null;
+    }>(`/subscriptions/${subId}/cancel`, 'POST', { effective_from: effectiveFrom });
+
+    if (!cancelRes.ok) {
+      this._logger.error(`Paddle cancel failed for ${subId}: ${cancelRes.errorDetail}`);
+      return {
+        success: false,
+        message: `Paddle API error: ${cancelRes.errorDetail}`,
+        subscription_status: tenant.subscription_status || 'active',
+        tier: tenant.tier || 'starter',
+      };
+    }
+
+    const remoteStatus = (cancelRes.data?.status || '').toLowerCase();
+    const effectiveAt = cancelRes.data?.scheduled_change?.effective_at || undefined;
+    const isCanceledNow = Boolean(cancel_immediately || remoteStatus === 'canceled');
+
+    const nextTier: TenantTier = isCanceledNow ? 'starter' : tenant.tier || 'pro';
+    const nextStatus = isCanceledNow ? 'canceled' : 'canceling';
+    const nextCancelAt = !isCanceledNow && effectiveAt ? new Date(effectiveAt) : null;
+
+   
+    await this._tenantRepo.update(tenant._id, {
+      tier: nextTier,
+      subscription_status: nextStatus,
+      subscription_cancel_at: nextCancelAt,
+    });
+
+    if (isCanceledNow) {
+      await this._cacheRepo.set(`tenant:${tenant._id}:tier`, 'starter');
+    }
+
+    return {
+      success: true,
+      message: isCanceledNow
+        ? 'Subscription canceled immediately. Workspace moved to the free Starter plan.'
+        : effectiveAt
+          ? `Auto-renewal canceled. Your ${tenant.tier} plan stays active until ${effectiveAt}.`
+          : `Auto-renewal canceled. Your ${tenant.tier} plan will downgrade to Starter at the end of the billing period.`,
+      subscription_status: nextStatus,
+      effective_at: effectiveAt,
+      tier: nextTier,
+    };
   }
 }

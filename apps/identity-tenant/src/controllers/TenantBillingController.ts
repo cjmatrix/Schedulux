@@ -1,6 +1,8 @@
 import { Controller, Inject, UseFilters } from '@nestjs/common';
 import { GrpcMethod } from '@nestjs/microservices';
 import {
+  CancelPaddleSubscriptionRequest,
+  CancelPaddleSubscriptionResponse,
   CreatePaddleCheckoutRequest,
   CreatePaddleCheckoutResponse,
   GetTenantBillingInfoRequest,
@@ -37,9 +39,7 @@ export class TenantBillingController {
   }
 
   @GrpcMethod(GRPC_SERVICES.TENANT, GRPC_METHODS.TENANT.PROCESS_PADDLE_WEBHOOK)
-  async processPaddleWebhook(
-    data: PaddleWebhookRequest,
-  ): Promise<PaddleWebhookResponse> {
+  async processPaddleWebhook(data: PaddleWebhookRequest): Promise<PaddleWebhookResponse> {
     return this._billingService.processPaddleWebhook(data);
   }
 
@@ -49,5 +49,11 @@ export class TenantBillingController {
   ): Promise<CreatePaddleCheckoutResponse> {
     return this._billingService.createPaddleCheckout(data);
   }
-}
 
+  @GrpcMethod(GRPC_SERVICES.TENANT, GRPC_METHODS.TENANT.CANCEL_PADDLE_SUBSCRIPTION)
+  async cancelPaddleSubscription(
+    data: CancelPaddleSubscriptionRequest,
+  ): Promise<CancelPaddleSubscriptionResponse> {
+    return this._billingService.cancelPaddleSubscription(data);
+  }
+}

@@ -1,4 +1,6 @@
 import type {
+  CancelPaddleSubscriptionRequest,
+  CancelPaddleSubscriptionResponse,
   CreatePaddleCheckoutRequest,
   CreatePaddleCheckoutResponse,
   GetTenantBillingInfoRequest,
@@ -14,10 +16,9 @@ export interface IBillingService {
   updateTenantSubscription(
     request: UpdateTenantSubscriptionRequest,
   ): Promise<UpdateTenantSubscriptionResponse>;
-  getTenantBillingInfo(
-    request: GetTenantBillingInfoRequest,
-  ): Promise<GetTenantBillingInfoResponse>;
-  createPaddleCheckout(
-    request: CreatePaddleCheckoutRequest,
-  ): Promise<CreatePaddleCheckoutResponse>;
+  getTenantBillingInfo(request: GetTenantBillingInfoRequest): Promise<GetTenantBillingInfoResponse>;
+  createPaddleCheckout(request: CreatePaddleCheckoutRequest): Promise<CreatePaddleCheckoutResponse>;
+  cancelPaddleSubscription(
+    request: CancelPaddleSubscriptionRequest,
+  ): Promise<CancelPaddleSubscriptionResponse>;
 }

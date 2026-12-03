@@ -61,6 +61,7 @@ export const API_ROUTES = {
       TIERS: 'tiers',
       WEBHOOK: 'webhook',
       CHECKOUT: 'checkout',
+      CANCEL: 'cancel',
     },
     DASHBOARD: {
       BASE: 'api/v1/tenant/dashboard',

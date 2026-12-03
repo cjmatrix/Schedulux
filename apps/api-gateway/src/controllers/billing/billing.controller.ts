@@ -32,6 +32,7 @@ import { RedisService } from '../../services/redis.service.js';
 import { CIRCUIT_BREAKER_SERVICE, ICircuitBreakerService } from '@repo/circuit-breaker';
 import { PaddleWebhookDto } from './dtos/paddle-webhook.dto.js';
 import { CreateCheckoutDto } from './dtos/checkout.dto.js';
+import { CancelSubscriptionDto } from './dtos/cancel-subscription.dto.js';
 
 @Controller(API_ROUTES.TENANT.BILLING.BASE)
 export class BillingController implements OnModuleInit {
@@ -78,10 +79,14 @@ export class BillingController implements OnModuleInit {
 
   @Get(API_ROUTES.TENANT.BILLING.CONFIG)
   getPaddleConfig() {
+    const environment =
+      this._configService.get<string>('PADDLE_ENVIRONMENT') === 'production'
+        ? 'production'
+        : 'sandbox';
     return {
       message: 'Paddle billing configuration retrieved',
       data: {
-        environment: 'sandbox',
+        environment,
         client_token: this._configService.get<string>('PADDLE_CLIENT_TOKEN') || '',
         prices: {
           pro: this._configService.get<string>('PADDLE_PRICE_ID_PRO') || '',
@@ -155,6 +160,7 @@ export class BillingController implements OnModuleInit {
             paddle_customer_id: '',
             paddle_subscription_id: '',
             subscription_status: 'active',
+            subscription_cancel_at: '',
           };
         },
       ),
@@ -177,6 +183,7 @@ export class BillingController implements OnModuleInit {
         status: billingInfoRes.subscription_status || 'active',
         paddle_customer_id: billingInfoRes.paddle_customer_id || null,
         paddle_subscription_id: billingInfoRes.paddle_subscription_id || null,
+        subscription_cancel_at: billingInfoRes.subscription_cancel_at || null,
         tier_config: tierConfig,
         usage,
         all_tiers: allTiers,
@@ -227,7 +234,40 @@ export class BillingController implements OnModuleInit {
     return {
       message: response.message || 'Checkout transaction initialized successfully',
       data: {
-        transaction_id: response.transaction_id,
+        transaction_id: response.transaction_id || '',
+        action: response.action || 'checkout',
+        tier: response.tier || body.plan,
+      },
+    };
+  }
+
+  @Post(API_ROUTES.TENANT.BILLING.CANCEL)
+  @UseGuards(TenantAuthGuard, RolesGuard)
+  @Roles('tenant_owner')
+  @UsePipes(ZodValidationPipe)
+  @HttpCode(HttpStatus.OK)
+  async cancelSubscription(
+    @Req() req: AuthenticatedTenantRequest,
+    @Body() body: CancelSubscriptionDto,
+  ) {
+    const tenantId = this._getTenantId(req);
+    const response = await lastValueFrom(
+      this._tenantService.cancelPaddleSubscription({
+        tenant_id: tenantId,
+        cancel_immediately: Boolean(body?.cancel_immediately),
+      }),
+    );
+
+    if (!response.success) {
+      throw new BadRequestException(response.message || 'Failed to cancel Paddle subscription');
+    }
+
+    return {
+      message: response.message,
+      data: {
+        subscription_status: response.subscription_status,
+        effective_at: response.effective_at || null,
+        tier: response.tier,
       },
     };
   }

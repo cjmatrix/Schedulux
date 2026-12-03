@@ -707,31 +707,86 @@ export class BillingService implements IBillingService {
         };
       }
 
-      this._logger.log(
-        `Updating active Paddle subscription ${existingSubId} for tenant ${tenant_id} to ${normalizedPlan} (${priceId})`,
-      );
+      const isSubCanceledOrMissing = (res: {
+        status: number;
+        errorCode?: string;
+        errorDetail: string;
+      }) =>
+        res.status === 404 ||
+        res.errorCode === 'subscription_locked_canceled' ||
+        res.errorDetail.toLowerCase().includes('canceled');
 
-      const patchPayload: Record<string, unknown> = {
-        items: [{ price_id: priceId, quantity: 1 }],
-        proration_billing_mode: 'prorated_immediately',
-        custom_data: { tenant_id },
-      };
+      let latestStatus = 'active';
+      let fallThroughToCheckout = false;
+
+      
       if (hasPendingCancel) {
-        patchPayload.scheduled_change = null;
+        this._logger.log(
+          `Clearing scheduled cancellation for Paddle subscription ${existingSubId} (tenant ${tenant_id})`,
+        );
+        const clearRes = await this._callPaddleApi<{ id?: string; status?: string }>(
+          `/subscriptions/${existingSubId}`,
+          'PATCH',
+          { scheduled_change: null },
+        );
+
+        if (!clearRes.ok) {
+          if (isSubCanceledOrMissing(clearRes)) {
+            fallThroughToCheckout = true;
+          } else {
+            this._logger.error(
+              `Failed to clear scheduled cancellation for ${existingSubId}: ${clearRes.errorDetail}`,
+            );
+            return {
+              success: false,
+              transaction_id: '',
+              action: 'error',
+              message: `Paddle API error: ${clearRes.errorDetail}`,
+            };
+          }
+        } else if (clearRes.data?.status) {
+          latestStatus = clearRes.data.status.toLowerCase();
+        }
       }
 
-      const patchRes = await this._callPaddleApi<{ id?: string; status?: string }>(
-        `/subscriptions/${existingSubId}`,
-        'PATCH',
-        patchPayload,
-      );
+      if (!fallThroughToCheckout && tenant.tier !== normalizedPlan) {
+        this._logger.log(
+          `Updating active Paddle subscription ${existingSubId} for tenant ${tenant_id} to ${normalizedPlan} (${priceId})`,
+        );
 
-      if (patchRes.ok) {
-        const nextStatus = (patchRes.data?.status || 'active').toLowerCase();
-        
+        const patchRes = await this._callPaddleApi<{ id?: string; status?: string }>(
+          `/subscriptions/${existingSubId}`,
+          'PATCH',
+          {
+            items: [{ price_id: priceId, quantity: 1 }],
+            proration_billing_mode: 'prorated_immediately',
+            custom_data: { tenant_id },
+          },
+        );
+
+        if (!patchRes.ok) {
+          if (isSubCanceledOrMissing(patchRes)) {
+            fallThroughToCheckout = true;
+          } else {
+            this._logger.error(
+              `Paddle subscription update failed for ${existingSubId}: ${patchRes.errorDetail}`,
+            );
+            return {
+              success: false,
+              transaction_id: '',
+              action: 'error',
+              message: `Paddle API error: ${patchRes.errorDetail}`,
+            };
+          }
+        } else if (patchRes.data?.status) {
+          latestStatus = patchRes.data.status.toLowerCase();
+        }
+      }
+
+      if (!fallThroughToCheckout) {
         await this._tenantRepo.update(tenant._id, {
           tier: normalizedPlan,
-          subscription_status: nextStatus,
+          subscription_status: latestStatus,
           subscription_cancel_at: null,
         });
 
@@ -743,25 +798,10 @@ export class BillingService implements IBillingService {
           action: 'updated',
           tier: normalizedPlan,
           message: hasPendingCancel
-            ? `Subscription reactivated and updated to ${normalizedPlan}.`
+            ? tenant.tier === normalizedPlan
+              ? `Subscription auto-renewal resumed on ${normalizedPlan} plan.`
+              : `Subscription reactivated and updated to ${normalizedPlan}.`
             : `Plan switched from ${tenant.tier} to ${normalizedPlan} on your active subscription.`,
-        };
-      }
-
-      const isAlreadyCanceledOrMissing =
-        patchRes.status === 404 ||
-        patchRes.errorCode === 'subscription_locked_canceled' ||
-        patchRes.errorDetail.toLowerCase().includes('canceled');
-
-      if (!isAlreadyCanceledOrMissing) {
-        this._logger.error(
-          `Paddle subscription update failed for ${existingSubId}: ${patchRes.errorDetail}`,
-        );
-        return {
-          success: false,
-          transaction_id: '',
-          action: 'error',
-          message: `Paddle API error: ${patchRes.errorDetail}`,
         };
       }
 

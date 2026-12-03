@@ -760,6 +760,7 @@ export class BillingService implements IBillingService {
           {
             items: [{ price_id: priceId, quantity: 1 }],
             proration_billing_mode: 'prorated_immediately',
+            on_payment_failure: 'prevent_change',
             custom_data: { tenant_id },
           },
         );
@@ -780,6 +781,18 @@ export class BillingService implements IBillingService {
           }
         } else if (patchRes.data?.status) {
           latestStatus = patchRes.data.status.toLowerCase();
+          if (latestStatus === 'past_due') {
+            this._logger.warn(
+              `Subscription ${existingSubId} payment past_due during switch to ${normalizedPlan}; refusing tier change.`,
+            );
+            return {
+              success: false,
+              transaction_id: '',
+              action: 'error',
+              message:
+                'Payment for this plan change could not be completed. Please update your payment method and try again.',
+            };
+          }
         }
       }
 

@@ -219,6 +219,7 @@ export default function BillingPage() {
   const [loadingTier, setLoadingTier] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
+  const [pendingSwitchPlan, setPendingSwitchPlan] = useState<PlanDefinition | null>(null);
   const [showSuccessBanner, setShowSuccessBanner] = useState(paymentSuccess);
   const hasHandledSuccessRef = useRef(false);
 
@@ -298,27 +299,12 @@ export default function BillingPage() {
     }
   };
 
-  const handleCheckout = async (plan: PlanDefinition) => {
-    if (plan.key === currentTier && !isCanceling) {
-      toast.info(`You are currently on the ${plan.name} plan.`);
-      return;
-    }
-
-    if (plan.key === 'starter') {
-      if (canCancelSubscription) {
-        setShowCancelModal(true);
-      } else {
-        toast.info('Starter is the free baseline plan.');
-      }
-      return;
-    }
-
+  const executeCheckoutOrSwitch = async (plan: PlanDefinition) => {
     setLoadingTier(plan.key);
 
     try {
       const checkoutRes = await createCheckoutMutation.mutateAsync({ plan: plan.key });
 
-    
       if (checkoutRes.action === 'updated') {
         toast.success(
           checkoutRes.message || `Subscription updated to ${plan.name} plan (prorated).`,
@@ -364,6 +350,35 @@ export default function BillingPage() {
     } finally {
       setLoadingTier(null);
     }
+  };
+
+  const handleConfirmPlanSwitch = async () => {
+    if (!pendingSwitchPlan) return;
+    await executeCheckoutOrSwitch(pendingSwitchPlan);
+    setPendingSwitchPlan(null);
+  };
+
+  const handleCheckout = async (plan: PlanDefinition) => {
+    if (plan.key === currentTier && !isCanceling) {
+      toast.info(`You are currently on the ${plan.name} plan.`);
+      return;
+    }
+
+    if (plan.key === 'starter') {
+      if (canCancelSubscription) {
+        setShowCancelModal(true);
+      } else {
+        toast.info('Starter is the free baseline plan.');
+      }
+      return;
+    }
+
+    if (hasActivePaddleSub) {
+      setPendingSwitchPlan(plan);
+      return;
+    }
+
+    await executeCheckoutOrSwitch(plan);
   };
 
   const renderMeter = (
@@ -847,6 +862,88 @@ export default function BillingPage() {
         }
         confirmText="Cancel Auto-Renewal"
         cancelText="Keep Subscription"
+      />
+
+      <ConfirmationModal
+        isOpen={Boolean(pendingSwitchPlan)}
+        onClose={() => {
+          if (!createCheckoutMutation.isPending) setPendingSwitchPlan(null);
+        }}
+        onConfirm={handleConfirmPlanSwitch}
+        variant="confirm"
+        isLoading={createCheckoutMutation.isPending}
+        title={
+          pendingSwitchPlan
+            ? pendingSwitchPlan.key === currentTier && isCanceling
+              ? `Resume ${pendingSwitchPlan.name} Subscription?`
+              : `Switch to ${pendingSwitchPlan.name} Plan (${pendingSwitchPlan.price}/${pendingSwitchPlan.period})?`
+            : ''
+        }
+        description={
+          pendingSwitchPlan ? (
+            pendingSwitchPlan.key === currentTier && isCanceling ? (
+              <>
+                This will cancel your scheduled downgrade and resume automatic monthly billing for
+                the <span className="font-semibold">{pendingSwitchPlan.name}</span> plan using your
+                saved Paddle payment method.
+              </>
+            ) : (
+              <>
+                Your active Paddle subscription will switch from{' '}
+                <span className="font-semibold capitalize">{currentTier}</span> to{' '}
+                <span className="font-semibold">{pendingSwitchPlan.name}</span>. Paddle will
+                immediately charge or credit the prorated difference to your saved payment method.
+              </>
+            )
+          ) : null
+        }
+        confirmText={
+          pendingSwitchPlan?.key === currentTier && isCanceling
+            ? 'Confirm & Resume'
+            : 'Confirm & Switch Plan'
+        }
+        cancelText="Cancel"
+      />
+
+      <ConfirmationModal
+        isOpen={Boolean(pendingSwitchPlan)}
+        onClose={() => {
+          if (!createCheckoutMutation.isPending) setPendingSwitchPlan(null);
+        }}
+        onConfirm={handleConfirmPlanSwitch}
+        variant="confirm"
+        isLoading={createCheckoutMutation.isPending}
+        title={
+          pendingSwitchPlan
+            ? pendingSwitchPlan.key === currentTier && isCanceling
+              ? `Resume ${pendingSwitchPlan.name} Subscription?`
+              : `Switch to ${pendingSwitchPlan.name} Plan (${pendingSwitchPlan.price}/${pendingSwitchPlan.period})?`
+            : ''
+        }
+        description={
+          pendingSwitchPlan ? (
+            pendingSwitchPlan.key === currentTier && isCanceling ? (
+              <>
+                This will cancel your scheduled downgrade and resume automatic monthly billing for the{' '}
+                <span className="font-semibold">{pendingSwitchPlan.name}</span> plan using your saved
+                Paddle payment method.
+              </>
+            ) : (
+              <>
+                Your active Paddle subscription will switch from{' '}
+                <span className="font-semibold capitalize">{currentTier}</span> to{' '}
+                <span className="font-semibold">{pendingSwitchPlan.name}</span>. Paddle will
+                immediately charge or credit the prorated difference to your saved payment method.
+              </>
+            )
+          ) : null
+        }
+        confirmText={
+          pendingSwitchPlan?.key === currentTier && isCanceling
+            ? 'Confirm & Resume'
+            : 'Confirm & Switch Plan'
+        }
+        cancelText="Cancel"
       />
     </div>
   );

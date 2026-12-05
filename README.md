@@ -100,7 +100,7 @@ The result: a dentist, salon owner, auto shop, or hotel can go from zero to a li
 
 ## Architecture Overview
 
-![Schedulux Multi-Tenant AI Scheduling Architecture](./docs/Schedulux%20Multi-Tenant%20AI%20Scheduling%20Architecture%20(25).png)
+![Schedulux Multi-Tenant AI Scheduling Architecture](./docs/Schedulux%20Multi-Tenant%20AI%20Scheduling%20Architecture%20(27).png)
 
 ![Schedulux System Architecture](./docs/assets/architecture.png)
 
